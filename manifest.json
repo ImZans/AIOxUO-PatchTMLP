@@ -1,0 +1,821 @@
+{
+  "format": 2,
+  "apiVersion": 1,
+  "id": "d8300.aio.uo",
+  "name": "AIO x UO Performance Suite",
+  "version": "2.0.1",
+  "author": "AIO by SunKing, UO by Kindest",
+  "description": "AIO by SunKing, UO by Kindest. Unified All-in-One performance suite for tML Pocket Launcher (v0.2.1 - v0.2.2+) combining UltraOptimizer v5.1.1.0 core engines with tuned modules for Calamity, Calamity Overhaul, Wrath of the Gods, Fargo's Souls, Catalyst, and a dedicated Low-End Calamity (3-4GB RAM) survival module.",
+  "scope": "game",
+  "targetMod": "",
+  "patches": [
+    {
+      "id": "core_uo",
+      "name": "AIO CORE",
+      "description": "Master cross-ALC thermal hub + UltraOptimizer v5.1.1.0 global engines: Boss Light/Sound guards, deferred priority-950 NPC debuff & worm culling, Filter/Overlay/Sky OnActivate guards, 16 glitch-free Background Parallax hooks, Half-Res/75% Screen Shader RT (yields to Launcher v0.2.2 scaling), 4 Hz Targeted Throttle, Budgeted Boss Preloader (auto-off on low_end/AIO LE), and PatchHealth.",
+      "entryPoint": "Dimensity8300AIO.Core.AioCorePatch",
+      "targetModVersions": [],
+      "sources": [
+        "shared/RuntimeHookHelper.cs",
+        "shared/AioSettings.cs",
+        "shared/AioCompanion.cs",
+        "shared/AioPatchHealth.cs",
+        "shared/AioThermalGovernor.cs",
+        "shared/AioSharedHub.cs",
+        "core/CoreConfig.cs",
+        "core/BossPerfOptimizer.cs",
+        "core/EffectActivateGuard.cs",
+        "core/BackgroundParallaxOptimizer.cs",
+        "core/NpcDebuffAndWormCullOptimizer.cs",
+        "core/EnvironmentAndFrameSkipOptimizer.cs",
+        "core/HalfResEffectRtOptimizer.cs",
+        "core/TargetedThrottleEngine.cs",
+        "core/BossPreloadOptimizer.cs",
+        "core/AioCorePatch.cs"
+      ],
+      "settings": [
+        {
+          "key": "preset",
+          "label": "Master Preset (inherited by mod cards set to follow_core)",
+          "type": "choice",
+          "choices": ["balanced", "performance", "ultra", "low_end"],
+          "default": "balanced"
+        },
+        {
+          "key": "targetFps",
+          "label": "Master Thermal Target FPS (30-120)",
+          "type": "integer",
+          "min": 30,
+          "max": 120,
+          "default": 58
+        },
+        {
+          "key": "companionMode",
+          "label": "CompanionMode (auto-yield to MobilePerfSuite v0.2.2 & UO)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "bossLightGuard",
+          "label": "Boss Lighting.AddLight(Vector2) Storm Guard",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "bossSoundThrottle",
+          "label": "Boss Audio Spam Throttle (SoundPlayer.Play_Inner)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "debuffThrottleMode",
+          "label": "NPC Debuff Visual Throttle (Deferred Priority 950)",
+          "type": "choice",
+          "choices": ["adaptive", "reduced", "minimal", "off"],
+          "default": "adaptive"
+        },
+        {
+          "key": "wormSegmentCull",
+          "label": "Off-Screen Worm Boss Body Segment Draw Culling",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "filterMode",
+          "label": "Global Filter / Overlay / Ambient Sky OnActivate Guard",
+          "type": "choice",
+          "choices": ["adaptive", "heavy_only", "aggressive", "off"],
+          "default": "adaptive"
+        },
+        {
+          "key": "disableHeatAndWaves",
+          "label": "Disable Heat Distortion & Water Wave Quality",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "bgParallaxMode",
+          "label": "Surface Background Parallax Reduction (UO v5.1.0.3 fix)",
+          "type": "choice",
+          "choices": ["auto", "boss_only", "reduced", "minimal", "off"],
+          "default": "auto"
+        },
+        {
+          "key": "environmentDetail",
+          "label": "Environment Detail Caps (Waterfalls, Clouds, Rain, Stars)",
+          "type": "choice",
+          "choices": ["auto", "low", "minimal", "keep"],
+          "default": "auto"
+        },
+        {
+          "key": "effectResolution",
+          "label": "Screen Shader Effect Resolution (auto-yields to Launcher scale)",
+          "type": "choice",
+          "choices": ["auto", "off", "75", "50"],
+          "default": "auto"
+        },
+        {
+          "key": "targetedThrottling",
+          "label": "UO 4 Hz Targeted Hotspot Throttling (5 cosmetic buckets)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "bossPreload",
+          "label": "Budgeted Async Boss Texture Preload (auto-off on low_end/LE)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "maxActiveDust",
+          "label": "Standalone Dust Cap (auto-yielded when MPS/UO active)",
+          "type": "integer",
+          "min": 150,
+          "max": 2500,
+          "default": 900
+        },
+        {
+          "key": "frameSkipAntiSpiral",
+          "label": "Opt-in FrameSkip Anti-Spiral (On -> Subtle in severe drops)",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "key": "logStatus",
+          "label": "Log Periodic AIO CORE Thermal & Health Summary",
+          "type": "boolean",
+          "default": true
+        }
+      ]
+    },
+    {
+      "id": "calamity",
+      "name": "AIO 1: Calamity Mod + UO",
+      "description": "Calamity v2.0.0 + UO v5.1.1.0: DoG Zero-LINQ, SeaPrismShaderDrawing viewport idle skip, CalamityClientConfig live sync, Pixelation/Lava 4-RT/SunkenSea/DeathAsh/Rope/Math/MiracleBlight/HolyBurnOrb, afterimage thinning, particle pre-spawn gate, metaball 30 Hz cadence, and worm smoke guard. Auto-skips if CalamityMod is not loaded.",
+      "entryPoint": "Dimensity8300AIO.Calamity.AioCalamityPatch",
+      "targetModVersions": [],
+      "sources": [
+        "shared/RuntimeHookHelper.cs",
+        "shared/AioSettings.cs",
+        "shared/AioCompanion.cs",
+        "shared/AioPatchHealth.cs",
+        "shared/AioThermalGovernor.cs",
+        "shared/AioSharedHub.cs",
+        "calamity/CalamityModuleConfig.cs",
+        "calamity/CalamityCoreOptimizer.cs",
+        "calamity/CalamityEngineOptimizer.cs",
+        "calamity/CalamityAfterimageAndSkyOptimizer.cs",
+        "calamity/CalamityClientConfigSync.cs",
+        "calamity/AioCalamityPatch.cs"
+      ],
+      "settings": [
+        {
+          "key": "preset",
+          "label": "Calamity Preset (follow_core uses AIO CORE Master Preset)",
+          "type": "choice",
+          "choices": ["follow_core", "balanced", "performance", "ultra", "low_end"],
+          "default": "follow_core"
+        },
+        {
+          "key": "dogZeroLinq",
+          "label": "DoG Zero-LINQ Foreground Lookup (O(1) per frame)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "calamityEngineOpt",
+          "label": "Calamity Engine Hot-Path (SeaPrism, Lava 4-RT, Pixelation, Math)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "syncClientConfig",
+          "label": "Live CalamityClientConfig Sync (auto-restored on exit/unload)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "afterimageMode",
+          "label": "CalamityUtils Projectile Afterimage Thinning",
+          "type": "choice",
+          "choices": ["adaptive", "half", "minimal", "off", "vanilla"],
+          "default": "adaptive"
+        },
+        {
+          "key": "maxCalamityParticles",
+          "label": "Max Active Calamity Particles (60-1000)",
+          "type": "integer",
+          "min": 60,
+          "max": 1000,
+          "default": 320
+        },
+        {
+          "key": "offscreenParticleCull",
+          "label": "Off-Screen Calamity Particle Spawn Culling",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "metaballCap",
+          "label": "Calamity Metaball Particle Cap (60-800)",
+          "type": "integer",
+          "min": 60,
+          "max": 800,
+          "default": 400
+        },
+        {
+          "key": "metaballHalfRate",
+          "label": "Metaball 30 Hz RenderTarget Cadence (yields to MPS v0.2.2/UO)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "wormSmokeOptimize",
+          "label": "DoG & Exo Worm Smoke / Plasma-Bolt Density Guard",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "decorativeSkyMode",
+          "label": "Decorative Biome Skies (Astral/Brimstone/Sulphur; keeps Boss)",
+          "type": "choice",
+          "choices": ["adaptive", "always_off", "keep"],
+          "default": "adaptive"
+        },
+        {
+          "key": "logStatus",
+          "label": "Verbose Calamity Module Diagnostics Log",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    {
+      "id": "overhaul",
+      "name": "AIO 2: Calamity Overhaul + InnoVault",
+      "description": "Calamity Overhaul v5.0.0 + InnoVault + UO CollectDrawables tick-cache: RenderQualitySafety zero-RT guard (24 pipelines), Onikiri/Heartcarver/Warp/Kikasa RT guards, pre-spawn InnoVault PRT gate, 15 Hz TileProcessors, and RT leak guard. Auto-skips if CalamityOverhaul/InnoVault is not loaded.",
+      "entryPoint": "Dimensity8300AIO.Overhaul.AioOverhaulPatch",
+      "targetModVersions": [],
+      "sources": [
+        "shared/RuntimeHookHelper.cs",
+        "shared/AioSettings.cs",
+        "shared/AioCompanion.cs",
+        "shared/AioPatchHealth.cs",
+        "shared/AioThermalGovernor.cs",
+        "shared/AioSharedHub.cs",
+        "overhaul/OverhaulModuleConfig.cs",
+        "overhaul/InnoVaultOptimizer.cs",
+        "overhaul/InnoVaultCpuOptimizer.cs",
+        "overhaul/WeaponAndScreenRtOptimizer.cs",
+        "overhaul/OverhaulVisualOptimizer.cs",
+        "overhaul/AioOverhaulPatch.cs"
+      ],
+      "settings": [
+        {
+          "key": "preset",
+          "label": "Overhaul Preset (follow_core uses AIO CORE Master Preset)",
+          "type": "choice",
+          "choices": ["follow_core", "balanced", "performance", "ultra", "low_end"],
+          "default": "follow_core"
+        },
+        {
+          "key": "mobileScreenSafe",
+          "label": "RenderQualitySafety Zero-RT Master Guard (24 Pipelines)",
+          "type": "choice",
+          "choices": ["adaptive", "always", "off"],
+          "default": "adaptive"
+        },
+        {
+          "key": "weaponScreenFxMode",
+          "label": "Full-Screen Weapon Impact & Warp RT Effects",
+          "type": "choice",
+          "choices": ["off", "adaptive", "keep"],
+          "default": "off"
+        },
+        {
+          "key": "onikiriBloomMode",
+          "label": "Onikiri 9x RT + HDR Sakura Bloom Pipeline",
+          "type": "choice",
+          "choices": ["off", "adaptive", "keep"],
+          "default": "off"
+        },
+        {
+          "key": "onikiriPetalScale",
+          "label": "Onikiri Sakura Petal Burst Scale % (10-100)",
+          "type": "integer",
+          "min": 10,
+          "max": 100,
+          "default": 40
+        },
+        {
+          "key": "screenCaptureMode",
+          "label": "InnoVault AutoScreenCapture Cooldown Guard",
+          "type": "choice",
+          "choices": ["adaptive", "off", "keep"],
+          "default": "adaptive"
+        },
+        {
+          "key": "maxInnoVaultParticles",
+          "label": "Max Active InnoVault PRT Particles (40-1500)",
+          "type": "integer",
+          "min": 40,
+          "max": 1500,
+          "default": 220
+        },
+        {
+          "key": "offscreenPrtCull",
+          "label": "Off-Screen InnoVault Particle Spawn Culling",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "prtSpawnKeepPercent",
+          "label": "InnoVault Burst Spawn Keep % (15-100)",
+          "type": "integer",
+          "min": 15,
+          "max": 100,
+          "default": 70
+        },
+        {
+          "key": "throttleTileProcessors",
+          "label": "Throttle InnoVault TileProcessors to 15 Hz During Bosses",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "throttleRenderHandles",
+          "label": "Throttle Cosmetic InnoVault RenderHandle Stages",
+          "type": "choice",
+          "choices": ["adaptive", "boss_only", "off"],
+          "default": "adaptive"
+        },
+        {
+          "key": "collectDrawablesCache",
+          "label": "UO Tick-Cache ProjectileLayerRender & WarpEffectRender Scans",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "filterMode",
+          "label": "Overhaul Boss/Screen Filter Guard",
+          "type": "choice",
+          "choices": ["adaptive", "off", "keep"],
+          "default": "adaptive"
+        },
+        {
+          "key": "optimizeClientConfig",
+          "label": "Auto-Tune Overhaul ClientConfig (restored on unload)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "fixRenderTargetLeak",
+          "label": "RenderTarget2D Leak Guard (4-Tick Fence)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "logStatus",
+          "label": "Verbose Overhaul Module Diagnostics Log",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    {
+      "id": "wotg",
+      "name": "AIO 3: Wrath of the Gods + Luminance",
+      "description": "WOTG + Luminance + UO v5.1.1.0: Launcher v0.2.2 LuminancePerfPatch zero-overlap yield, GenesisGrassTargetManager 8x MSAA RT viewport skip, PetBlackHoleRenderer O(1) idle skip, CosmicBackground VRAM downscaler, FastParticleSystem index cache, MistRaymarch & Terminus crash guards. Auto-skips if NoxusBoss/Luminance is not loaded.",
+      "entryPoint": "Dimensity8300AIO.Wotg.AioWotgPatch",
+      "targetModVersions": [],
+      "sources": [
+        "shared/RuntimeHookHelper.cs",
+        "shared/AioSettings.cs",
+        "shared/AioCompanion.cs",
+        "shared/AioPatchHealth.cs",
+        "shared/AioThermalGovernor.cs",
+        "shared/AioSharedHub.cs",
+        "wotg/WotgModuleConfig.cs",
+        "wotg/WotgMicroProfiler.cs",
+        "wotg/LuminanceCoreOptimizer.cs",
+        "wotg/WotgSystemsOptimizer.cs",
+        "wotg/WotgSafetyAndIdleOptimizer.cs",
+        "wotg/AioWotgPatch.cs"
+      ],
+      "settings": [
+        {
+          "key": "preset",
+          "label": "WOTG Preset (follow_core uses AIO CORE Master Preset)",
+          "type": "choice",
+          "choices": ["follow_core", "balanced", "performance", "ultra", "low_end"],
+          "default": "follow_core"
+        },
+        {
+          "key": "cosmicFractalSize",
+          "label": "CosmicBackground Fractal Size px (0=vanilla, 512-1024 rec)",
+          "type": "integer",
+          "min": 0,
+          "max": 3072,
+          "default": 1024
+        },
+        {
+          "key": "tileTargetMode",
+          "label": "TileTargetManagers Full-Screen RT Skip Mode",
+          "type": "choice",
+          "choices": ["smart", "off", "full"],
+          "default": "smart"
+        },
+        {
+          "key": "fastParticleMode",
+          "label": "FastParticleSystem Index Cache & Culling Mode",
+          "type": "choice",
+          "choices": ["adaptive", "aggressive", "cache_only"],
+          "default": "adaptive"
+        },
+        {
+          "key": "mistRaymarchMode",
+          "label": "Solyn/Avatar MistRaymarch Shader Mode",
+          "type": "choice",
+          "choices": ["half", "off", "full"],
+          "default": "half"
+        },
+        {
+          "key": "screenDistortionMode",
+          "label": "WOTG Full-Screen Distortion Pass Mode",
+          "type": "choice",
+          "choices": ["adaptive", "off", "full"],
+          "default": "adaptive"
+        },
+        {
+          "key": "screenFilterMode",
+          "label": "Luminance ManagedScreenFilter Mode (yields to MPS v0.2.2/UO)",
+          "type": "choice",
+          "choices": ["adaptive", "minimal", "full"],
+          "default": "adaptive"
+        },
+        {
+          "key": "maxLuminanceParticles",
+          "label": "Max Active Luminance Particles (100-2500)",
+          "type": "integer",
+          "min": 100,
+          "max": 2500,
+          "default": 700
+        },
+        {
+          "key": "metaballHz",
+          "label": "Luminance Metaball RT Cadence Hz (yields to MPS v0.2.2)",
+          "type": "choice",
+          "choices": ["30", "20", "60"],
+          "default": "30"
+        },
+        {
+          "key": "maxMetaballParticles",
+          "label": "Max Luminance Metaball Particles per Type (30-500)",
+          "type": "integer",
+          "min": 30,
+          "max": 500,
+          "default": 140
+        },
+        {
+          "key": "bossSkyMode",
+          "label": "WOTG Boss CustomSky Adaptive Bypass Mode",
+          "type": "choice",
+          "choices": ["adaptive", "off", "full"],
+          "default": "adaptive"
+        },
+        {
+          "key": "namelessSkyScalePercent",
+          "label": "Nameless Deity Sky Downscale % (25-56)",
+          "type": "integer",
+          "min": 25,
+          "max": 56,
+          "default": 45
+        },
+        {
+          "key": "terminusCrashGuard",
+          "label": "UO Terminus KeyNotFoundException Crash Guard (MobilePerfSuite)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "optimizeModConfigs",
+          "label": "Auto-Tune Luminance & WoTG Configs (restored on unload)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "fixRenderTargetLeak",
+          "label": "WOTG RenderTarget2D Leak Guard",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "logStatus",
+          "label": "Verbose WOTG Module Diagnostics Log",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    {
+      "id": "fargo",
+      "name": "AIO 4: Fargo's Souls + Daybreak",
+      "description": "Fargo's Souls v2.0 optimizer: Direct-Draw RenderTrail (90 callers), lossless idle RT/flush elimination, Regular particle direct-draw, 26-pool leak fix, 59-deathray CutTiles storm guard, GlowOverdraw & Shockwave zero-RT fallback, and 11 CustomSky guards. Auto-skips if FargowiltasSouls is not loaded.",
+      "entryPoint": "Dimensity8300AIO.Fargo.AioFargoPatch",
+      "targetModVersions": [],
+      "sources": [
+        "shared/RuntimeHookHelper.cs",
+        "shared/AioSettings.cs",
+        "shared/AioCompanion.cs",
+        "shared/AioPatchHealth.cs",
+        "shared/AioThermalGovernor.cs",
+        "shared/AioSharedHub.cs",
+        "fargo/FargoModuleConfig.cs",
+        "fargo/FargoMicroProfiler.cs",
+        "fargo/FargoTrailAndGlowOptimizer.cs",
+        "fargo/FargoParticleAndMetaballOptimizer.cs",
+        "fargo/FargoBossVisualsOptimizer.cs",
+        "fargo/AioFargoPatch.cs"
+      ],
+      "settings": [
+        {
+          "key": "preset",
+          "label": "Fargo Preset (follow_core uses AIO CORE Master Preset)",
+          "type": "choice",
+          "choices": ["follow_core", "balanced", "performance", "ultra", "low_end"],
+          "default": "follow_core"
+        },
+        {
+          "key": "directTrailsMode",
+          "label": "Deathray & Trail Rendering Mode (direct = zero RT swaps)",
+          "type": "choice",
+          "choices": ["direct", "native"],
+          "default": "direct"
+        },
+        {
+          "key": "regularParticleDirectDraw",
+          "label": "Regular Particle Direct-Draw (Skip RT Pass)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "maxFargoParticles",
+          "label": "Max Active Fargo Particles (100-5000)",
+          "type": "integer",
+          "min": 100,
+          "max": 5000,
+          "default": 600
+        },
+        {
+          "key": "metaballMode",
+          "label": "Fargo Metaball / BlendingSmoke RT Mode",
+          "type": "choice",
+          "choices": ["adaptive", "minimal", "full"],
+          "default": "adaptive"
+        },
+        {
+          "key": "maxMetaballParticles",
+          "label": "Max Fargo Metaball Particles per Pool (25-500)",
+          "type": "integer",
+          "min": 25,
+          "max": 500,
+          "default": 120
+        },
+        {
+          "key": "cutTilesMode",
+          "label": "59-Deathray CutTiles Storm Guard",
+          "type": "choice",
+          "choices": ["adaptive", "off", "full"],
+          "default": "adaptive"
+        },
+        {
+          "key": "bossFxRtMode",
+          "label": "Boss FX RenderTargets (Scream / Shockwave / MutantEye)",
+          "type": "choice",
+          "choices": ["adaptive", "off", "full"],
+          "default": "adaptive"
+        },
+        {
+          "key": "glowOverdrawMode",
+          "label": "Glow / FlameField / Eridanus Overdraw Guard",
+          "type": "choice",
+          "choices": ["adaptive", "off", "full"],
+          "default": "adaptive"
+        },
+        {
+          "key": "bossSkyMode",
+          "label": "Fargo 11 Boss CustomSky Bypass Mode",
+          "type": "choice",
+          "choices": ["adaptive", "off", "full"],
+          "default": "adaptive"
+        },
+        {
+          "key": "screenFilterMode",
+          "label": "Fargo Screen Filter Guard",
+          "type": "choice",
+          "choices": ["adaptive", "minimal", "full"],
+          "default": "adaptive"
+        },
+        {
+          "key": "optimizeClientConfig",
+          "label": "Auto-Tune Fargo ClientConfig (restored on unload)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "fixRenderTargetLeak",
+          "label": "Fargo RenderTarget2D Leak Guard",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "logStatus",
+          "label": "Verbose Fargo Module Diagnostics Log",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    {
+      "id": "catalyst",
+      "name": "AIO 5: Catalyst Mod + UO",
+      "description": "Catalyst + UO NebulaManager 100% lossless idle skip (eliminates 4 RT swaps + 3 full-screen shaders per frame when idle), Astrageldon Sky/Filter/Particle guards, Intergelactic ring throttle, and RenderTarget leak guard. Auto-skips if CatalystMod is not loaded.",
+      "entryPoint": "Dimensity8300AIO.Catalyst.AioCatalystPatch",
+      "targetModVersions": [],
+      "sources": [
+        "shared/RuntimeHookHelper.cs",
+        "shared/AioSettings.cs",
+        "shared/AioCompanion.cs",
+        "shared/AioPatchHealth.cs",
+        "shared/AioThermalGovernor.cs",
+        "shared/AioSharedHub.cs",
+        "catalyst/CatalystModuleConfig.cs",
+        "catalyst/RenderTargetLeakGuard.cs",
+        "catalyst/CatalystVisualOptimizer.cs",
+        "catalyst/CatalystNebulaOptimizer.cs",
+        "catalyst/AioCatalystPatch.cs"
+      ],
+      "settings": [
+        {
+          "key": "preset",
+          "label": "Catalyst Preset (follow_core uses AIO CORE Master Preset)",
+          "type": "choice",
+          "choices": ["follow_core", "balanced", "performance", "ultra", "low_end"],
+          "default": "follow_core"
+        },
+        {
+          "key": "nebulaIdleSkip",
+          "label": "UO NebulaManager 100% Lossless Idle RT/Shader Skip",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "bossSkyMode",
+          "label": "Astrageldon CustomSky Bypass Mode",
+          "type": "choice",
+          "choices": ["adaptive", "off", "full"],
+          "default": "adaptive"
+        },
+        {
+          "key": "filterMode",
+          "label": "Catalyst Screen Shader / Filter Guard",
+          "type": "choice",
+          "choices": ["adaptive", "off", "full"],
+          "default": "adaptive"
+        },
+        {
+          "key": "catalystDustPercent",
+          "label": "Standalone Catalyst Dust Keep % (yielded when MPS/UO active)",
+          "type": "integer",
+          "min": 10,
+          "max": 100,
+          "default": 60
+        },
+        {
+          "key": "maxCatalystParticles",
+          "label": "Max Active Catalyst Particles (40-1000)",
+          "type": "integer",
+          "min": 40,
+          "max": 1000,
+          "default": 220
+        },
+        {
+          "key": "intergelacticRingMode",
+          "label": "Intergelactic Armor Orbit Ring Mode",
+          "type": "choice",
+          "choices": ["light", "hide_visual", "keep"],
+          "default": "light"
+        },
+        {
+          "key": "fixRenderTargetLeak",
+          "label": "Catalyst RenderTarget2D Leak Guard",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "optimizeModConfig",
+          "label": "Auto-Tune Catalyst ModConfig (restored on unload)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "logStatus",
+          "label": "Verbose Catalyst Module Diagnostics Log",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    {
+      "id": "calamity_le",
+      "name": "AIO LE: Low-End Calamity (3-4GB RAM)",
+      "description": "Dedicated 3-4 GB RAM Low-End Calamity survival module (Helio G85/G99, SD 4xx/6xx, Unisoc, Mali-G57, Adreno 610): zero-hook LowRamMemoryGuard + menu LOH compaction, auto-disables boss preloading, strict particle/metaball ceilings (keeps boss telegraphs & SCal arena walls 100%), afterimages off (main sprite visible), CalamityClientConfig lock, and Boss/Biome sky + haze cuts. Recommended: AIO CORE + AIO LE (leave AIO 1 OFF); safe with 0 double-hooks if stacked with AIO 1 or UO.",
+      "entryPoint": "Dimensity8300AIO.CalamityLE.AioCalamityLePatch",
+      "targetModVersions": [],
+      "sources": [
+        "shared/RuntimeHookHelper.cs",
+        "shared/AioSettings.cs",
+        "shared/AioCompanion.cs",
+        "shared/AioPatchHealth.cs",
+        "shared/AioThermalGovernor.cs",
+        "shared/AioSharedHub.cs",
+        "calamity_le/CalamityLeConfig.cs",
+        "calamity_le/LowRamMemoryGuard.cs",
+        "calamity_le/CalamityLeVisualStripper.cs",
+        "calamity_le/AioCalamityLePatch.cs"
+      ],
+      "settings": [
+        {
+          "key": "leProfile",
+          "label": "Low-End Device Profile (ultra_4gb / extreme_3gb / balanced_le)",
+          "type": "choice",
+          "choices": ["ultra_4gb", "extreme_3gb", "balanced_le"],
+          "default": "ultra_4gb"
+        },
+        {
+          "key": "ramGuardThresholdMb",
+          "label": "Low-RAM Watchdog Soft Heap Trigger MiB (600-1400)",
+          "type": "integer",
+          "min": 600,
+          "max": 1400,
+          "default": 850
+        },
+        {
+          "key": "maxCalamityParticles",
+          "label": "Max Active Calamity Particles (30-250; boss telegraphs kept)",
+          "type": "integer",
+          "min": 30,
+          "max": 250,
+          "default": 90
+        },
+        {
+          "key": "maxMetaballs",
+          "label": "Max Calamity Metaball Particles (20-200; SCal walls kept)",
+          "type": "integer",
+          "min": 20,
+          "max": 200,
+          "default": 80
+        },
+        {
+          "key": "forceAfterimagesOff",
+          "label": "Disable Calamity Projectile Afterimages (keeps main sprite 100%)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "bossSkyMode",
+          "label": "Calamity Boss & Biome Sky Shaders (off = max Mali/Adreno FPS)",
+          "type": "choice",
+          "choices": ["off", "adaptive", "keep"],
+          "default": "off"
+        },
+        {
+          "key": "skipForegroundHaze",
+          "label": "Skip Full-Screen Calamity Foreground Haze (Acid Rain/Brimstone)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "optimizeCalamityConfig",
+          "label": "Lock CalamityClientConfig to LE Settings (restored on exit)",
+          "type": "boolean",
+          "default": true
+        },
+        {
+          "key": "lowEndGoreCap",
+          "label": "Standalone Gore Entity Cap (0-80; yields to MPS/UO)",
+          "type": "integer",
+          "min": 0,
+          "max": 80,
+          "default": 20
+        },
+        {
+          "key": "logStatus",
+          "label": "Verbose AIO LE RAM & Survival Diagnostics Log",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    }
+  ]
+}
