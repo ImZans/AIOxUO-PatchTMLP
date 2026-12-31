@@ -1,0 +1,48 @@
+name: Attach Release Assets
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach .tmlpatch and PDF docs to (e.g. v3.1.0)"
+        required: true
+        default: "v3.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  attach-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create or update GitHub Release with .tmlpatch and PDFs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          echo "Target release tag: $TAG"
+
+          shopt -s nullglob
+          ASSETS=(AIO_x_UO_*.tmlpatch docs/*.pdf)
+          if [ ${#ASSETS[@]} -eq 0 ]; then
+            echo "No .tmlpatch or PDF assets found!"
+            exit 1
+          fi
+          echo "Assets to upload: ${ASSETS[*]}"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading/updating assets..."
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            echo "Creating new release $TAG with assets..."
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "AIO x UO Performance Suite $TAG" \
+              --generate-notes
+          fi
