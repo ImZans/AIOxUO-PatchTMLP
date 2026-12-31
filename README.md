@@ -8,6 +8,9 @@ Unified All-in-One `.tmlpatch` performance suite for **tML Pocket Launcher (`v0.
 - **Patch ID:** `d8300.aio.uo`
 - **Version:** `3.1.0`
 - **Compatibility:** tML Pocket Launcher `v0.2.1+` / `v0.2.2.1+` (`.NET 10`, Android)
+- **Complete Settings Manuals (11 Cards / 144 Settings):**
+  - 🇮🇩 Bahasa Indonesia: [`docs/AIO_x_UO_v3.1.0_Dokumentasi_ID.pdf`](./docs/AIO_x_UO_v3.1.0_Dokumentasi_ID.pdf)
+  - 🇬🇧 English: [`docs/AIO_x_UO_v3.1.0_Documentation_EN.pdf`](./docs/AIO_x_UO_v3.1.0_Documentation_EN.pdf)
 
 ---
 
