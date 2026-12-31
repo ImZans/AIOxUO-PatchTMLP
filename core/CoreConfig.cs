@@ -18,11 +18,8 @@ internal sealed class CoreConfig
     internal bool DisableHeatAndWaves { get; private set; } = true;
     internal string BgParallaxMode { get; private set; } = "auto";
     internal string EnvironmentDetail { get; private set; } = "auto";
-    internal string EffectResolution { get; private set; } = "auto";
     internal bool TargetedThrottling { get; private set; } = true;
-    internal bool BossPreload { get; private set; } = true;
     internal int MaxActiveDust { get; private set; } = 900;
-    internal bool FrameSkipAntiSpiral { get; private set; }
     internal bool LogStatus { get; private set; } = true;
 
     internal bool IsPerformance => Preset == "performance";
@@ -48,26 +45,16 @@ internal sealed class CoreConfig
         cfg.DisableHeatAndWaves = AioSettings.ReadBool(settings, "disableHeatAndWaves", true);
         cfg.BgParallaxMode = AioSettings.ReadChoice(settings, "bgParallaxMode", "auto", "auto", "boss_only", "reduced", "minimal", "off");
         cfg.EnvironmentDetail = AioSettings.ReadChoice(settings, "environmentDetail", "auto", "auto", "low", "minimal", "keep");
-        cfg.EffectResolution = AioSettings.ReadChoice(settings, "effectResolution", "auto", "auto", "off", "75", "50");
         cfg.TargetedThrottling = AioSettings.ReadBool(settings, "targetedThrottling", true);
-        cfg.BossPreload = AioSettings.ReadBool(settings, "bossPreload", !cfg.IsLowEnd);
         cfg.MaxActiveDust = AioSettings.ReadInt(settings, "maxActiveDust", 900, 150, 2500);
-        cfg.FrameSkipAntiSpiral = AioSettings.ReadBool(settings, "frameSkipAntiSpiral", false);
         cfg.LogStatus = AioSettings.ReadBool(settings, "logStatus", true);
 
         if (cfg.IsLowEnd)
-        {
             cfg.MaxActiveDust = Math.Min(cfg.MaxActiveDust, 450);
-            cfg.BossPreload = false; // Never pre-bloat RAM on 3-4 GB low-end preset
-        }
         else if (cfg.IsUltra)
-        {
             cfg.MaxActiveDust = Math.Min(cfg.MaxActiveDust, 600);
-        }
         else if (cfg.IsPerformance)
-        {
             cfg.MaxActiveDust = Math.Min(cfg.MaxActiveDust, 750);
-        }
 
         return cfg;
     }

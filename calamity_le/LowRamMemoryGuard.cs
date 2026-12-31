@@ -31,6 +31,9 @@ internal sealed class LowRamMemoryGuard
     private bool sawInWorld;
     private bool active;
 
+    private bool ownsRamGuard;
+
+    internal bool OwnsRamGuard => ownsRamGuard;
     internal long LastHeapMb { get; private set; }
     internal int SoftPressureTrims { get; private set; }
     internal int NonBlockingGcRuns { get; private set; }
@@ -44,6 +47,15 @@ internal sealed class LowRamMemoryGuard
         lastGcTick = 0UL;
         sawInWorld = false;
         LastHeapMb = GC.GetTotalMemory(false) / (1024L * 1024L);
+
+        ownsRamGuard = AioHubSchema.TryClaimLowRamGuardOwner(AioHubSchema.RamOwnerLec);
+        if (!ownsRamGuard)
+        {
+            active = false;
+            health.RecordYielded("LowRamGuard", "AIO_LEF");
+            return;
+        }
+
         active = true;
         health.RecordActive("LowRamGuard", 0, $"thr={cfg.RamGuardThresholdMb}MiB");
     }
@@ -58,7 +70,8 @@ internal sealed class LowRamMemoryGuard
             if (sawInWorld)
             {
                 sawInWorld = false;
-                PerformMenuLohCompaction();
+                if (!AioHubSchema.IsOcSuppressGcTrim)
+                    PerformMenuLohCompaction();
             }
             return;
         }
@@ -79,6 +92,9 @@ internal sealed class LowRamMemoryGuard
         TrimOffscreenDustAndExcessGore();
         try { trimCalamityPoolsCallback?.Invoke(); }
         catch { }
+
+        if (AioHubSchema.IsOcSuppressGcTrim)
+            return;
 
         bool critical = heapMb >= threshold + CriticalOffsetMb;
         bool cooldownElapsed = lastGcTick == 0UL || (tick - lastGcTick) >= GcCooldownTicks;
@@ -181,11 +197,16 @@ internal sealed class LowRamMemoryGuard
     }
 
     internal string BuildBootSummary()
-        => $"ramGuard=on(thr={cfg.RamGuardThresholdMb}MiB, heap={LastHeapMb}MiB)";
+        => ownsRamGuard ? $"ramGuard=on(thr={cfg.RamGuardThresholdMb}MiB, heap={LastHeapMb}MiB)" : "ramGuard=yielded(AIO_LEF)";
 
     internal void Reset()
     {
         active = false;
+        if (ownsRamGuard)
+        {
+            ownsRamGuard = false;
+            AioHubSchema.ReleaseLowRamGuardOwner(AioHubSchema.RamOwnerLec);
+        }
         sawInWorld = false;
         lastGcTick = 0UL;
         companion = null;

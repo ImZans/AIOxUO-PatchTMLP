@@ -53,15 +53,24 @@ internal sealed class WotgSafetyAndIdleOptimizer
     private Func<bool>? getPetBlackHoleAnyTargets;
     private Action<object, int>? invokePetBlackHoleOrig;
 
+    // UO v5.1.1.5 AvatarOtherworldyThornRenderManager.PrepareTarget lossless idle skip
+    private int avatarThornProjType = -1;
+    private Action<bool>? setAvatarThornsRendered;
+    private uint avatarThornScanTick = uint.MaxValue;
+    private bool avatarThornFoundAny;
+    private bool avatarThornFaulted;
+
     internal bool TerminusGuardActive { get; private set; }
     internal bool GenesisGrassIdleActive { get; private set; }
     internal bool PetBlackHoleIdleActive { get; private set; }
+    internal bool AvatarThornIdleActive { get; private set; }
     internal bool ScreenShakeIdleActive { get; private set; }
     internal bool BlockerIdleActive { get; private set; }
     internal int HookCount => hooks.Count;
     internal int TerminusCatches { get; private set; }
     internal int GenesisGrassSkips { get; private set; }
     internal int PetBlackHoleSkips { get; private set; }
+    internal int AvatarThornSkips { get; private set; }
     internal int IdleSkips { get; private set; }
 
     internal void Install(Assembly? wotgAsm, Assembly? lumAsm, bool enableTerminusGuard, AioCompanion companion)
@@ -78,6 +87,7 @@ internal sealed class WotgSafetyAndIdleOptimizer
 
             GenesisGrassIdleActive = InstallGenesisGrassIdleSkip(wotgAsm);
             PetBlackHoleIdleActive = InstallPetBlackHoleIdleSkip(wotgAsm);
+            AvatarThornIdleActive = InstallAvatarThornIdleSkip(wotgAsm);
         }
 
         if (lumAsm is not null && !companion.YieldLuminanceScreenFiltersToCompanion)
@@ -245,6 +255,54 @@ internal sealed class WotgSafetyAndIdleOptimizer
         }
 
         return false;
+    }
+
+    private bool InstallAvatarThornIdleSkip(Assembly noxusAsm)
+    {
+        try
+        {
+            Type? thornMgr = noxusAsm.GetType(
+                "NoxusBoss.Content.NPCs.Bosses.Avatar.SpecificEffectManagers.AvatarOtherworldyThornRenderManager",
+                throwOnError: false);
+            if (thornMgr is null)
+                return false;
+
+            Mod? noxusMod = AioCompanion.TryFindMod("NoxusBoss");
+            if (noxusMod is null || !noxusMod.TryFind<ModProjectile>("OtherworldlyThorn", out ModProjectile? thornProj) || thornProj is null)
+                return false;
+
+            PropertyInfo? renderedProp = thornMgr.GetProperty("ThornsWereRenderedLastFrame", StaticFlags);
+            MethodInfo? setRendered = renderedProp?.GetSetMethod(true);
+            MethodInfo? prepMethod = thornMgr.GetMethod("PrepareTarget", InstanceDecl, null, Type.EmptyTypes, null);
+            if (renderedProp is null || renderedProp.PropertyType != typeof(bool) || setRendered is null ||
+                prepMethod is null || prepMethod.ReturnType != typeof(void))
+            {
+                return false;
+            }
+
+            ParameterExpression bParam = Expression.Parameter(typeof(bool), "v");
+            setAvatarThornsRendered = Expression.Lambda<Action<bool>>(
+                Expression.Call(setRendered, bParam), bParam).Compile(preferInterpretation: true);
+            avatarThornProjType = thornProj.Type;
+            avatarThornScanTick = uint.MaxValue;
+            avatarThornFoundAny = false;
+            avatarThornFaulted = false;
+
+            MethodInfo closed = typeof(WotgSafetyAndIdleOptimizer)
+                .GetMethod(nameof(OnAvatarThornPrepareTarget), BindingFlags.Static | BindingFlags.NonPublic)!
+                .MakeGenericMethod(thornMgr);
+            Type origType = typeof(Action<>).MakeGenericType(thornMgr);
+            Type hookType = typeof(Action<,>).MakeGenericType(origType, thornMgr);
+            hooks.Add(RuntimeHookHelper.Create(prepMethod, Delegate.CreateDelegate(hookType, closed)));
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[AIO:wotg] AvatarOtherworldyThornRenderManager idle skip skipped: {ex.Message}");
+            avatarThornProjType = -1;
+            setAvatarThornsRendered = null;
+            return false;
+        }
     }
 
     private bool InstallScreenShakeIdleSkip(Assembly lumAsm)
@@ -517,6 +575,58 @@ internal sealed class WotgSafetyAndIdleOptimizer
         orig(self, gameTime);
     }
 
+    private bool HasActiveAvatarThorn()
+    {
+        uint tick = Main.GameUpdateCount;
+        if (tick == avatarThornScanTick)
+            return avatarThornFoundAny;
+
+        avatarThornScanTick = tick;
+        bool found = false;
+        int targetType = avatarThornProjType;
+        Projectile[]? projs = Main.projectile;
+        if (targetType >= 0 && projs is not null)
+        {
+            int lim = Math.Min(Main.maxProjectiles, projs.Length);
+            for (int i = 0; i < lim; i++)
+            {
+                Projectile? p = projs[i];
+                if (p is not null && p.active && p.type == targetType)
+                {
+                    found = true;
+                    break;
+                }
+            }
+        }
+
+        avatarThornFoundAny = found;
+        return found;
+    }
+
+    private static void OnAvatarThornPrepareTarget<TSelf>(Action<TSelf> orig, TSelf self)
+        where TSelf : class
+    {
+        WotgSafetyAndIdleOptimizer? opt = activeInstance;
+        if (opt is not null && !opt.avatarThornFaulted && !Main.gameMenu &&
+            opt.avatarThornProjType >= 0 && opt.setAvatarThornsRendered is not null)
+        {
+            try
+            {
+                if (!opt.HasActiveAvatarThorn())
+                {
+                    opt.setAvatarThornsRendered(false);
+                    opt.AvatarThornSkips++;
+                    return;
+                }
+            }
+            catch
+            {
+                opt.avatarThornFaulted = true;
+            }
+        }
+        orig(self);
+    }
+
     internal void Dispose()
     {
         if (ReferenceEquals(activeInstance, this))
@@ -539,9 +649,15 @@ internal sealed class WotgSafetyAndIdleOptimizer
         genesisGrassOnScreen = false;
         getPetBlackHoleAnyTargets = null;
         invokePetBlackHoleOrig = null;
+        avatarThornProjType = -1;
+        setAvatarThornsRendered = null;
+        avatarThornScanTick = uint.MaxValue;
+        avatarThornFoundAny = false;
+        avatarThornFaulted = false;
         TerminusGuardActive = false;
         GenesisGrassIdleActive = false;
         PetBlackHoleIdleActive = false;
+        AvatarThornIdleActive = false;
         ScreenShakeIdleActive = false;
         BlockerIdleActive = false;
     }

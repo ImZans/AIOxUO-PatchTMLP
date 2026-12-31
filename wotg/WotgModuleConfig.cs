@@ -33,6 +33,7 @@ internal sealed class WotgPerfConfig
     internal int MaxMetaballParticles { get; private set; } = 140;
     internal string BossSkyMode { get; private set; } = "adaptive";
     internal float NamelessSkyScale { get; private set; } = 0.45f;
+    internal string WotmFxMode { get; private set; } = "adaptive"; // adaptive, minimal, off
     internal bool OptimizeModConfigs { get; private set; } = true;
     internal bool FixRenderTargetLeak { get; private set; } = true;
     internal bool TerminusCrashGuard { get; private set; } = true;
@@ -60,6 +61,7 @@ internal sealed class WotgPerfConfig
         int defMaxMb = 140;
         string defSky = "adaptive";
         int defSkyScalePct = 45;
+        string defWotm = "adaptive";
 
         if (cfg.IsLowEnd)
         {
@@ -74,6 +76,7 @@ internal sealed class WotgPerfConfig
             defMaxMb = 50;
             defSky = "off";
             defSkyScalePct = 30;
+            defWotm = "minimal";
         }
         else if (cfg.IsUltra)
         {
@@ -88,6 +91,7 @@ internal sealed class WotgPerfConfig
             defMaxMb = 60;
             defSky = "off";
             defSkyScalePct = 35;
+            defWotm = "minimal";
         }
         else if (cfg.Preset == "performance")
         {
@@ -102,6 +106,7 @@ internal sealed class WotgPerfConfig
             defMaxMb = 100;
             defSky = "adaptive";
             defSkyScalePct = 40;
+            defWotm = "adaptive";
         }
 
         cfg.CosmicFractalSize = AioSettings.ReadIntWithPresetDefault(settings, "cosmicFractalSize", defCosmic, 1024, cfg.Preset, 0, 3072);
@@ -114,6 +119,7 @@ internal sealed class WotgPerfConfig
         cfg.MetaballHz = AioSettings.ReadIntWithPresetDefault(settings, "metaballHz", defMbHz, 30, cfg.Preset, 15, 60);
         cfg.MaxMetaballParticles = AioSettings.ReadIntWithPresetDefault(settings, "maxMetaballParticles", defMaxMb, 140, cfg.Preset, 30, 500);
         cfg.BossSkyMode = AioSettings.ReadChoiceWithPresetDefault(settings, "bossSkyMode", defSky, "adaptive", cfg.Preset, "adaptive", "off", "full");
+        cfg.WotmFxMode = AioSettings.ReadChoiceWithPresetDefault(settings, "wotmFxMode", defWotm, "adaptive", cfg.Preset, "adaptive", "minimal", "off");
 
         int skyPct = AioSettings.ReadIntWithPresetDefault(settings, "namelessSkyScalePercent", defSkyScalePct, 45, cfg.Preset, 25, 56);
         cfg.NamelessSkyScale = Math.Clamp(skyPct / 100f, 0.25f, 0.56f);
@@ -124,6 +130,23 @@ internal sealed class WotgPerfConfig
         cfg.LogStatus = AioSettings.ReadBool(settings, "logStatus", false);
 
         return cfg;
+    }
+
+    internal void ApplyLewTightening()
+    {
+        CosmicFractalSize = Math.Min(CosmicFractalSize, 256);
+        TileTargetMode = "off";
+        FastParticleMode = "aggressive";
+        MistRaymarchMode = "off";
+        ScreenDistortionMode = "off";
+        ScreenFilterMode = "minimal";
+        MaxLuminanceParticles = Math.Min(MaxLuminanceParticles, 180);
+        MetaballHz = Math.Min(MetaballHz, 20);
+        MaxMetaballParticles = Math.Min(MaxMetaballParticles, 48);
+        BossSkyMode = "off";
+        NamelessSkyScale = Math.Min(NamelessSkyScale, 0.25f);
+        if (WotmFxMode != "off")
+            WotmFxMode = "minimal";
     }
 }
 

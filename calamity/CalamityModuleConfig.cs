@@ -22,6 +22,7 @@ internal sealed class CalamityModuleConfig
     internal bool MetaballHalfRate { get; private set; } = true;
     internal bool WormSmokeOptimize { get; private set; } = true;
     internal string DecorativeSkyMode { get; private set; } = "adaptive";
+    internal string InfernumOptMode { get; private set; } = "auto"; // auto, aggressive, off
     internal bool LogStatus { get; private set; }
 
     internal bool IsQuality => false;
@@ -52,6 +53,7 @@ internal sealed class CalamityModuleConfig
         cfg.MetaballHalfRate = AioSettings.ReadBool(settings, "metaballHalfRate", true);
         cfg.WormSmokeOptimize = AioSettings.ReadBool(settings, "wormSmokeOptimize", true);
         cfg.DecorativeSkyMode = AioSettings.ReadChoice(settings, "decorativeSkyMode", "adaptive", "adaptive", "always_off", "keep");
+        cfg.InfernumOptMode = AioSettings.ReadChoice(settings, "infernumOptMode", "auto", "auto", "aggressive", "off");
         cfg.LogStatus = AioSettings.ReadBool(settings, "logStatus", false);
 
         if (cfg.IsLowEnd)

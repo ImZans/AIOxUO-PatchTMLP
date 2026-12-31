@@ -11,17 +11,18 @@ using Terraria;
 namespace Dimensity8300AIO.Core;
 
 /// <summary>
-/// AIO CORE (d8300.aio.uo:core_uo) — AIO by SunKing, UO by Kindest.
-/// Hosts the unified cross-ALC thermal governor + Main.OnPreDraw + Main.DoUpdateInWorld hub
-/// shared by all 6 downstream modules (AIO 1-5 &amp; AIO LE), plus UltraOptimizer v5.1.1.0 core engines:
+/// AIO CORE v3.1.0 (d8300.aio.uo:core_uo) — AIO by SunKing, UO by Kindest.
+/// Streamlined master cross-ALC thermal hub + Main.OnPreDraw + Main.DoUpdateInWorld driver
+/// shared across all 10 downstream modules (AIO SUB-CORE, AIO 1-5, AIO LEC, AIO LEF, AIO LEW, AIO OC DEBUG):
+/// - Launcher v0.2.2.1 (PR #34) custom FPS cap &amp; sub-60 ceiling anchor
 /// - Boss Lighting.AddLight(Vector2) &amp; SoundPlayer.Play_Inner spam guards
 /// - Deferred Priority-950 NPC Debuff throttling &amp; Off-Screen Worm-Segment culling
-/// - Filter / Overlay / Sky concrete OnActivate guards + HeatDistortion/WaveQuality override
+/// - Filter / Overlay / Sky concrete OnActivate guards + active boss Sandstorm/Blizzard suppression
 /// - 16 safe inner Background Parallax hooks (UO v5.1.0.3 glitch fix: zero Step1/Step2 hooks)
-/// - Scoped Scaled Full-Screen Effect Shader Pass (HalfResEffectRtOptimizer, prio -500, yields to Launcher v0.2.2)
 /// - Zero-hook 4 Hz TargetedThrottleEngine (5 cosmetic buckets with 2s hysteresis)
-/// - Zero-hook Budgeted Boss Texture Preloader (auto-disabled on low_end / AIO LE)
+/// - Hook-free Environment Detail caps (const-field safe)
 /// - Fail-safe AioPatchHealth registry &amp; zero Main.DoDraw detours across the entire suite.
+/// (HalfResRT, BossPreload v2 + JIT Warmup, FrameSkipAntiSpiral &amp; secondary UO engines live in AIO SUB-CORE.)
 /// </summary>
 public sealed class AioCorePatch : IPocketPatch
 {
@@ -39,9 +40,7 @@ public sealed class AioCorePatch : IPocketPatch
     private readonly BackgroundParallaxOptimizer bgParallax = new();
     private readonly NpcDebuffAndWormCullOptimizer npcOpt = new();
     private readonly EnvironmentAndFrameSkipOptimizer envOpt = new();
-    private readonly HalfResEffectRtOptimizer halfResRt = new();
     private readonly TargetedThrottleEngine targetedThrottle = new();
-    private readonly BossPreloadOptimizer bossPreload = new();
 
     private CoreConfig cfg = new();
     private AioThermalGovernor? governor;
@@ -65,10 +64,15 @@ public sealed class AioCorePatch : IPocketPatch
         companion.Detect(cfg.CompanionMode);
         companion.UpdateViewportBounds(cfg.IsUltra, cfg.DustCullMargin);
 
-        governor = new AioThermalGovernor(cfg.TargetFps);
+        governor = new AioThermalGovernor(cfg.TargetFps, companion.LauncherFrameRateCap);
 
-        // Publish cross-ALC hub BEFORE downstream modules load so AIO 1-5 & AIO LE attach cleanly
-        hubHost.Publish(cfg.Preset, cfg.TargetFps, cfg.CompanionMode, disablePreload: cfg.IsLowEnd || !cfg.BossPreload);
+        // Publish cross-ALC Hub v3 BEFORE downstream modules load so all 9 cards attach cleanly
+        hubHost.Publish(
+            cfg.Preset,
+            governor.EffectiveTargetFps,
+            cfg.CompanionMode,
+            disablePreload: cfg.IsLowEnd,
+            launcherFpsCap: companion.LauncherFrameRateCap);
 
         bossPerf.Bind(cfg, companion);
         RecordSubPatchHealth("BossPerf", bossPerf.YieldedToUO, bossPerf.HookCount, cfg.BossLightGuard || cfg.BossSoundThrottle);
@@ -90,9 +94,7 @@ public sealed class AioCorePatch : IPocketPatch
             patchHealth.RecordAutoDisabled("NpcOpt", "off");
 
         envOpt.Bind(cfg, companion);
-        halfResRt.Bind(cfg, companion, patchHealth);
         targetedThrottle.Bind(cfg, companion, patchHealth);
-        bossPreload.Bind(cfg, companion, patchHealth);
 
         SyncCoreModules(AioThermalGovernor.StateCool, bossActive: false);
 
@@ -115,15 +117,19 @@ public sealed class AioCorePatch : IPocketPatch
         if (cfg.LogStatus)
         {
             int coreHooks = hooks.Count + bossPerf.HookCount + effectGuard.ActivateHooksCount +
-                            bgParallax.HookCount + npcOpt.HookCount + halfResRt.HookCount;
+                            bgParallax.HookCount + npcOpt.HookCount;
+
+            string anchorNote = governor.EffectiveTargetFps != cfg.TargetFps
+                ? $"{governor.EffectiveTargetFps}(capAnchor<{cfg.TargetFps})"
+                : $"{governor.EffectiveTargetFps}";
 
             Console.WriteLine(
-                $"[AIO x UO] AIO CORE v2.0.0 ready (AIO by SunKing, UO by Kindest | doDrawDetour=false, preDrawEvent={preDrawSubscribed}, hub=v2) " +
-                $"preset={cfg.Preset}, targetFps={cfg.TargetFps}, {companion.BuildSummary()}");
+                $"[AIO x UO] AIO CORE v3.1.0 ready (AIO by SunKing, UO by Kindest | doDrawDetour=false, preDrawEvent={preDrawSubscribed}, hub=v3) " +
+                $"preset={cfg.Preset}, targetFps={anchorNote}, {companion.BuildSummary()}");
             Console.WriteLine(
                 $"[AIO x UO] CORE engines: {bossPerf.BuildBootSummary()} | {npcOpt.BuildBootSummary()} | " +
-                $"{effectGuard.BuildBootSummary()} | {bgParallax.BuildBootSummary()} | {halfResRt.BuildBootSummary()} | " +
-                $"{targetedThrottle.BuildBootSummary()} | {bossPreload.BuildBootSummary()} | {envOpt.BuildBootSummary()} | " +
+                $"{effectGuard.BuildBootSummary()} | {bgParallax.BuildBootSummary()} | " +
+                $"{targetedThrottle.BuildBootSummary()} | {envOpt.BuildBootSummary()} | " +
                 $"dustHook={dustHooked}(yielded={companion.YieldDustToMobilePerf}) | coreHooks={coreHooks}");
             Console.WriteLine($"[AIO x UO] CORE {patchHealth.BuildSummary()}");
         }
@@ -212,7 +218,6 @@ public sealed class AioCorePatch : IPocketPatch
         effectGuard.SyncState(state, bossActive);
         bgParallax.SyncState(state, bossActive, targetedThrottle.ParallaxDelta);
         npcOpt.SyncState(state, bossActive, targetedThrottle.DebuffDelta);
-        halfResRt.SyncState(state, bossActive);
     }
 
     private static void OnDoUpdateInWorld(DoUpdateInWorldOrig orig, Main main, Stopwatch sw)
@@ -256,13 +261,9 @@ public sealed class AioCorePatch : IPocketPatch
                 self.effectGuard.ApplyStaticGraphics(true);
         }
 
-        if ((self.tickCounter % 30UL) == 0UL)
-            self.halfResRt.TickMaintenance();
-
-        self.bossPreload.Tick(bossActive, self.tickCounter, self.hubHost);
         self.envOpt.Tick(state, bossActive, self.tickCounter);
 
-        // Broadcast single unified world tick to all attached downstream modules (AIO 1-5 & AIO LE)
+        // Broadcast single unified world tick to all attached downstream modules
         self.hubHost.BroadcastWorldTick(state, bossActive, self.tickCounter);
 
         bool periodicDue = (state != AioThermalGovernor.StateCool || bossActive) &&
@@ -282,13 +283,15 @@ public sealed class AioCorePatch : IPocketPatch
                     AioThermalGovernor.StateWarm => "WARM",
                     _ => "COOL",
                 };
+                if (AioHubSchema.IsOcIgnoreThermal)
+                    label = "OC-LOCK";
+
                 Console.WriteLine(
                     $"[AIO x UO] {label} | fps~{gov.EstimatedFps:F1} ({gov.SmoothedFrameMs:F1}ms, render={gov.UsingRenderFps}) | " +
                     $"boss={bossActive}(proj={gov.ActiveHostileProjectiles}) | " +
                     $"lightSkip={self.bossPerf.BossLightsSkipped}, sndSkip={self.bossPerf.BossSoundsThrottled}, " +
                     $"debuffSkip={self.npcOpt.DebuffEffectsSkipped}, wormCull={self.npcOpt.WormSegmentsCulled}, " +
-                    $"fltBlk={self.effectGuard.FiltersBlocked}, bgSkip={self.bgParallax.ParallaxLayersSkipped}, " +
-                    $"halfRt={self.halfResRt.ScaledFramesRendered}, preload={self.bossPreload.PreloadedTexturesCount}, " +
+                    $"fltBlk={self.effectGuard.FiltersBlocked}, ovlBlk={self.effectGuard.OverlaysBlocked}, bgSkip={self.bgParallax.ParallaxLayersSkipped}, " +
                     $"dustSkip={self.dustSkipped} | delta=[{self.targetedThrottle.BuildDeltaTag()}] | " +
                     $"mods=[{self.hubHost.BuildAttachedModulesSummary()}]");
             }
@@ -357,9 +360,7 @@ public sealed class AioCorePatch : IPocketPatch
         }
         hooks.Clear();
 
-        halfResRt.Reset();
         targetedThrottle.Reset();
-        bossPreload.Reset();
         bossPerf.Reset();
         npcOpt.Reset();
         bgParallax.Reset();

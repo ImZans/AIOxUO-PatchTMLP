@@ -12,6 +12,11 @@ namespace Dimensity8300AIO.Shared;
 /// Measures real rendered frame intervals via Main.OnPreDraw (ZERO MonoMod detour on
 /// Terraria.Main.DoDraw so MobilePerfSuite's DoDrawEmptyUiBatches stays 100% active)
 /// combined with simulation tick pacing fallback.
+/// v3.0.0:
+/// - PR #34 Sub-60 FPS Cap Anchor: when LauncherFrameRateCap is 30..59, anchors target
+///   ceiling to cap - 2 FPS so intentional battery/heat caps never falsely trip WARM/HOT.
+/// - AIO OC DEBUG interop: when FlagOcIgnoreThermal is active, holds governor at COOL
+///   for clean unthrottled push testing.
 /// </summary>
 internal sealed class AioThermalGovernor
 {
@@ -19,6 +24,7 @@ internal sealed class AioThermalGovernor
     internal const int StateWarm = 1;
     internal const int StateHot = 2;
 
+    private readonly int effectiveTargetFps;
     private readonly double targetFrameMs;
     private readonly double warmEnterMs;
     private readonly double warmExitMs;
@@ -43,6 +49,7 @@ internal sealed class AioThermalGovernor
     private bool bossActive;
     private int activeHostileProjectiles;
 
+    internal int EffectiveTargetFps => effectiveTargetFps;
     internal int State => Volatile.Read(ref state);
     internal double SmoothedFrameMs => effectiveFrameMs;
     internal double SmoothedDrawMs => smoothedDrawMs;
@@ -51,9 +58,18 @@ internal sealed class AioThermalGovernor
     internal int ActiveHostileProjectiles => activeHostileProjectiles;
     internal bool UsingRenderFps => drawInitialized;
 
-    internal AioThermalGovernor(int targetFps)
+    internal AioThermalGovernor(int targetFps, int launcherFpsCap = 60)
     {
         int clamped = Math.Clamp(targetFps, 30, 120);
+        // PR #34 Sub-60 cap anchor: never falsely trigger Stress Mode under intentional 30-59 FPS cap
+        if (launcherFpsCap >= 30 && launcherFpsCap < 60)
+        {
+            int anchored = Math.Max(26, launcherFpsCap - 2);
+            if (clamped > anchored)
+                clamped = anchored;
+        }
+
+        effectiveTargetFps = clamped;
         targetFrameMs = 1000.0 / clamped;
         warmEnterMs = targetFrameMs * 1.12;
         warmExitMs = targetFrameMs * 0.99;
@@ -128,6 +144,19 @@ internal sealed class AioThermalGovernor
         effectiveFrameMs = freshDraw
             ? Math.Max(smoothedDrawMs, smoothedTickMs)
             : smoothedTickMs;
+
+        // AIO OC DEBUG override: ignore thermal/frame-budget downstep when tester forces unthrottled push
+        if (AioHubSchema.IsOcIgnoreThermal)
+        {
+            int prev = Volatile.Read(ref state);
+            if (prev != StateCool)
+            {
+                Volatile.Write(ref state, StateCool);
+                cooldownTicks = 0;
+                return true;
+            }
+            return false;
+        }
 
         if (cooldownTicks > 0)
         {

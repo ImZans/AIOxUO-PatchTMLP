@@ -28,6 +28,7 @@ public sealed class AioCatalystPatch : IPocketPatch
     private readonly RenderTargetLeakGuard rtGuard = new();
     private readonly CatalystVisualOptimizer visuals = new();
     private readonly CatalystNebulaOptimizer nebulaOpt = new();
+    private readonly CalamityHuntOptimizer huntOpt = new();
 
     private CatalystModuleConfig cfg = new();
     private IDisposable? catalystDustHook;
@@ -51,9 +52,10 @@ public sealed class AioCatalystPatch : IPocketPatch
     {
         Mod? catMod = AioCompanion.TryFindMod("CatalystMod");
         Assembly? catAsm = context.TargetMod ?? catMod?.Code ?? AioCompanion.TryFindModAssembly("CatalystMod");
-        if (catAsm is null)
+        Assembly? huntAsm = AioCompanion.TryFindModAssembly("CalamityHunt");
+        if (catAsm is null && huntAsm is null)
         {
-            Console.WriteLine("[AIO:catalyst] CatalystMod not loaded; module skipped cleanly (0 hooks).");
+            Console.WriteLine("[AIO:catalyst] CatalystMod/CalamityHunt not loaded; module skipped cleanly (0 hooks).");
             return;
         }
 
@@ -62,61 +64,66 @@ public sealed class AioCatalystPatch : IPocketPatch
         companion.Detect(cfg.CompanionMode);
         instance = this;
 
-        if (cfg.FixRenderTargetLeak)
-            rtGuard.Bind(catAsm, catMod);
-
-        if (!companion.YieldOverlappingToUO)
+        if (catAsm is not null)
         {
-            visuals.Install(
-                catAsm,
-                catMod,
-                cfg.OptimizeModConfig,
-                hookBossSky: cfg.BossSkyMode != "full",
-                hookRingPreDraw: cfg.IntergelacticRingMode == "hide_visual",
-                skipSkyPredicate: ShouldSkipCatalystSky,
-                hideRingPredicate: ShouldHideRingVisual);
+            if (cfg.FixRenderTargetLeak)
+                rtGuard.Bind(catAsm, catMod);
+
+            if (!companion.YieldOverlappingToUO)
+            {
+                visuals.Install(
+                    catAsm,
+                    catMod,
+                    cfg.OptimizeModConfig,
+                    hookBossSky: cfg.BossSkyMode != "full",
+                    hookRingPreDraw: cfg.IntergelacticRingMode == "hide_visual",
+                    skipSkyPredicate: ShouldSkipCatalystSky,
+                    hideRingPredicate: ShouldHideRingVisual);
+            }
+
+            nebulaOpt.Install(catMod, catAsm, cfg.NebulaIdleSkip, companion);
+
+            if (!companion.YieldDustToMobilePerf && (cfg.CatalystDustPercent < 100 || cfg.IntergelacticRingMode != "keep"))
+            {
+                try
+                {
+                    MethodInfo? newDust = typeof(Dust).GetMethod(
+                        nameof(Dust.NewDust),
+                        BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
+                        null,
+                        new[] { typeof(Vector2), typeof(int), typeof(int), typeof(int), typeof(float), typeof(float), typeof(int), typeof(Color), typeof(float) },
+                        null);
+                    if (newDust is not null)
+                        catalystDustHook = RuntimeHookHelper.Create(newDust, (NewDustHook)OnNewDust);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[AIO:catalyst] Standalone Catalyst Dust hook skipped: {ex.Message}");
+                }
+            }
+
+            if (companion.YieldOverlappingToUO) patchHealth.RecordYielded("CatVisuals", "UO");
+            else if (visuals.HookCount > 0) patchHealth.RecordActive("CatVisuals", visuals.HookCount);
+            if (nebulaOpt.Hooked) patchHealth.RecordActive("NebulaIdle", nebulaOpt.HookCount);
+            else if (companion.YieldOverlappingToUO) patchHealth.RecordYielded("NebulaIdle", "UO");
+            if (companion.YieldDustToMobilePerf) patchHealth.RecordYielded("CatDust", companion.YieldOverlappingToUO ? "UO" : "MPS");
+            else if (catalystDustHook is not null) patchHealth.RecordActive("CatDust", 1);
         }
 
-        nebulaOpt.Install(catMod, catAsm, cfg.NebulaIdleSkip, companion);
+        if (huntAsm is not null)
+            huntOpt.Install(huntAsm, cfg.IsLowEnd ? 70 : (cfg.IsUltra ? 100 : 140), companion, patchHealth);
 
-        // Only hook Dust.NewDust for Catalyst-specific dust when NOT yielded to MobilePerfSuite or UltraOptimizer.
-        if (!companion.YieldDustToMobilePerf && (cfg.CatalystDustPercent < 100 || cfg.IntergelacticRingMode != "keep"))
-        {
-            try
-            {
-                MethodInfo? newDust = typeof(Dust).GetMethod(
-                    nameof(Dust.NewDust),
-                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
-                    null,
-                    new[] { typeof(Vector2), typeof(int), typeof(int), typeof(int), typeof(float), typeof(float), typeof(int), typeof(Color), typeof(float) },
-                    null);
-                if (newDust is not null)
-                    catalystDustHook = RuntimeHookHelper.Create(newDust, (NewDustHook)OnNewDust);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[AIO:catalyst] Standalone Catalyst Dust hook skipped: {ex.Message}");
-            }
-        }
-
-        if (companion.YieldOverlappingToUO) patchHealth.RecordYielded("CatVisuals", "UO");
-        else if (visuals.HookCount > 0) patchHealth.RecordActive("CatVisuals", visuals.HookCount);
-        if (nebulaOpt.Hooked) patchHealth.RecordActive("NebulaIdle", nebulaOpt.HookCount);
-        else if (companion.YieldOverlappingToUO) patchHealth.RecordYielded("NebulaIdle", "UO");
-        if (companion.YieldDustToMobilePerf) patchHealth.RecordYielded("CatDust", companion.YieldOverlappingToUO ? "UO" : "MPS");
-        else if (catalystDustHook is not null) patchHealth.RecordActive("CatDust", 1);
-
-        int totalHooks = visuals.HookCount + nebulaOpt.HookCount + (catalystDustHook is not null ? 1 : 0);
+        int totalHooks = visuals.HookCount + nebulaOpt.HookCount + huntOpt.HookCount + (catalystDustHook is not null ? 1 : 0);
         string bootTag = $"h={totalHooks},p={cfg.Preset}";
 
-        hubClient.Attach("catalyst", bootTag, cfg.TargetFps, OnWorldTick, null);
+        hubClient.Attach("catalyst", bootTag, cfg.TargetFps, OnWorldTick, null, companion.LauncherFrameRateCap);
         installed = true;
 
         Console.WriteLine(
-            $"[AIO:catalyst] AIO 5 v2.0.0 ready (hub={hubClient.ConnectedToHub}, preset={cfg.Preset}" +
+            $"[AIO:catalyst] AIO 5 v3.1.0 ready (hub={hubClient.ConnectedToHub}, preset={cfg.Preset}" +
             $"{(cfg.InheritedPreset ? "[core]" : "")}, hooks={totalHooks}) | " +
             $"nebulaIdle={nebulaOpt.Hooked}, sky={cfg.BossSkyMode}(h={visuals.HookedSkyCount}), " +
-            $"rtGuard={cfg.FixRenderTargetLeak}(slots={rtGuard.WatchedFieldCount}), " +
+            $"hunt={huntOpt.DetectedMode}(h={huntOpt.HookCount},sludge={huntOpt.DarkSludgeIdleActive}), rtGuard={cfg.FixRenderTargetLeak}(slots={rtGuard.WatchedFieldCount}), " +
             $"dustHook={catalystDustHook is not null}(yielded={companion.YieldDustToMobilePerf})");
         Console.WriteLine($"[AIO:catalyst] {patchHealth.BuildSummary()}");
     }
@@ -272,6 +279,7 @@ public sealed class AioCatalystPatch : IPocketPatch
         catch { }
         catalystDustHook = null;
 
+        huntOpt.Dispose();
         nebulaOpt.Dispose();
         visuals.Dispose();
         rtGuard.Dispose();

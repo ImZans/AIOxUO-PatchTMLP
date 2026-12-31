@@ -54,6 +54,7 @@ internal sealed class EffectActivateGuard
     private readonly List<Filter> cachedCosmeticList = new();
     private readonly List<Filter> cachedAggressiveList = new();
     private readonly List<Overlay> cachedOverlayList = new();
+    private readonly List<(string Key, Overlay Overlay)> cachedOverlayEntries = new();
 
     private CustomSky? ambienceSky;
     private CustomSky? lanternSky;
@@ -139,6 +140,7 @@ internal sealed class EffectActivateGuard
         cachedCosmeticList.Clear();
         cachedAggressiveList.Clear();
         cachedOverlayList.Clear();
+        cachedOverlayEntries.Clear();
 
         if (Filters.Scene is not null)
         {
@@ -174,19 +176,7 @@ internal sealed class EffectActivateGuard
             catch { }
         }
 
-        if (Overlays.Scene is not null)
-        {
-            for (int i = 0; i < WeatherOverlayKeys.Length; i++)
-            {
-                try
-                {
-                    Overlay? o = Overlays.Scene[WeatherOverlayKeys[i]];
-                    if (o is not null && blockedWeatherOverlays.Add(o))
-                        cachedOverlayList.Add(o);
-                }
-                catch { }
-            }
-        }
+        RefreshWeatherOverlayCache();
 
         ambienceSky = null;
         lanternSky = null;
@@ -197,6 +187,27 @@ internal sealed class EffectActivateGuard
         }
 
         effectsCached = blockedCosmeticFilters.Count > 0 || blockedWeatherOverlays.Count > 0 || ambienceSky is not null;
+    }
+
+    private void RefreshWeatherOverlayCache()
+    {
+        if (Overlays.Scene is null)
+            return;
+
+        for (int i = 0; i < WeatherOverlayKeys.Length; i++)
+        {
+            string key = WeatherOverlayKeys[i];
+            try
+            {
+                Overlay? o = Overlays.Scene[key];
+                if (o is not null && blockedWeatherOverlays.Add(o))
+                {
+                    cachedOverlayList.Add(o);
+                    cachedOverlayEntries.Add((key, o));
+                }
+            }
+            catch { }
+        }
     }
 
     private void AttachActivateHooks()
@@ -391,6 +402,8 @@ internal sealed class EffectActivateGuard
 
         if (!effectsCached)
             CacheEffects();
+        else if (cachedOverlayEntries.Count < WeatherOverlayKeys.Length)
+            RefreshWeatherOverlayCache();
 
         bool blockCosmetic = ShouldBlockCosmeticFiltersNow();
         bool blockAggressive = ShouldBlockAggressiveFiltersNow();
@@ -403,7 +416,13 @@ internal sealed class EffectActivateGuard
                        blockAmbient != wasBlockingAmbientSky;
 
         if (!changed)
+        {
+            // Continuously catch Sandstorm/Blizzard overlays that bypass OverlayManager.OnActivate
+            // (e.g. direct weather state updates during boss combat). Stops immediately once combat ends.
+            if (blockOverlays && cachedOverlayEntries.Count > 0)
+                DeactivateOverlayList();
             return;
+        }
 
         wasBlockingCosmetic = blockCosmetic;
         wasBlockingAggressive = blockAggressive;
@@ -415,7 +434,7 @@ internal sealed class EffectActivateGuard
         if (blockAggressive)
             DeactivateFilterList(cachedAggressiveList);
         if (blockOverlays)
-            DeactivateOverlayList(cachedOverlayList);
+            DeactivateOverlayList();
         if (blockAmbient)
         {
             try
@@ -449,16 +468,23 @@ internal sealed class EffectActivateGuard
         }
     }
 
-    private void DeactivateOverlayList(List<Overlay> list)
+    private void DeactivateOverlayList()
     {
-        for (int i = 0; i < list.Count; i++)
+        OverlayManager? scene = Overlays.Scene;
+        for (int i = 0; i < cachedOverlayEntries.Count; i++)
         {
-            Overlay o = list[i];
+            (string key, Overlay o) = cachedOverlayEntries[i];
             try
             {
                 if (o.IsVisible())
                 {
+                    if (scene is not null)
+                    {
+                        try { scene.Deactivate(key); } catch { }
+                    }
                     o.Deactivate();
+                    if (o.Opacity > 0.01f)
+                        o.Opacity = 0f;
                     OverlaysBlocked++;
                 }
             }
@@ -583,6 +609,7 @@ internal sealed class EffectActivateGuard
         cachedCosmeticList.Clear();
         cachedAggressiveList.Clear();
         cachedOverlayList.Clear();
+        cachedOverlayEntries.Clear();
         ambienceSky = null;
         lanternSky = null;
         effectsCached = false;

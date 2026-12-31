@@ -137,31 +137,53 @@ internal sealed class FargoParticleAndMetaballOptimizer
                 baseParticlePosGetter = CompileFieldGetter<Vector2>(baseParticleType, posField);
         }
 
-        // Hook AddParticleToSystem(IParticle, DrawLayer, bool)
+        // Hook AddParticleToSystem(IParticle, DrawLayer, bool[, bool]) — Fargo v2.0.0.17+ 4-arg + legacy 3-arg fallback
         HooksAttempted++;
         try
         {
-            MethodInfo? addMethod = gpsType.GetMethod("AddParticleToSystem", AnyFlags);
-            if (addMethod is not null && addMethod.IsStatic)
+            MethodInfo? addMethod4 = null;
+            MethodInfo? addMethod3 = null;
+            MethodInfo[] gpsMethods = gpsType.GetMethods(AnyFlags);
+            for (int i = 0; i < gpsMethods.Length; i++)
             {
-                ParameterInfo[] ps = addMethod.GetParameters();
+                MethodInfo m = gpsMethods[i];
+                if (!m.IsStatic || m.Name != "AddParticleToSystem" || m.ReturnType != typeof(void))
+                    continue;
+                ParameterInfo[] ps = m.GetParameters();
+                if (ps.Length == 4 && ps[2].ParameterType == typeof(bool) && ps[3].ParameterType == typeof(bool))
+                {
+                    addMethod4 = m;
+                    break;
+                }
                 if (ps.Length == 3 && ps[2].ParameterType == typeof(bool))
-                {
-                    Type p0 = ps[0].ParameterType;
-                    Type p1 = ps[1].ParameterType;
-                    MethodInfo closed = typeof(FargoParticleAndMetaballOptimizer)
-                        .GetMethod(nameof(OnAddParticleToSystem), BindingFlags.Static | BindingFlags.NonPublic)!
-                        .MakeGenericMethod(p0, p1);
-                    Type origType = typeof(Action<,,>).MakeGenericType(p0, p1, typeof(bool));
-                    Type hookType = typeof(Action<,,,>).MakeGenericType(origType, p0, p1, typeof(bool));
-                    Delegate detour = Delegate.CreateDelegate(hookType, closed);
-                    hooks.Add(RuntimeHookHelper.Create(addMethod, detour));
-                    HooksInstalled++;
-                }
-                else
-                {
-                    MissedHooks.Add("GlobalParticleSystem.AddParticleToSystem(sig)");
-                }
+                    addMethod3 = m;
+            }
+
+            if (addMethod4 is not null)
+            {
+                ParameterInfo[] ps = addMethod4.GetParameters();
+                Type p0 = ps[0].ParameterType;
+                Type p1 = ps[1].ParameterType;
+                MethodInfo closed = typeof(FargoParticleAndMetaballOptimizer)
+                    .GetMethod(nameof(OnAddParticleToSystem4), BindingFlags.Static | BindingFlags.NonPublic)!
+                    .MakeGenericMethod(p0, p1);
+                Type origType = typeof(Action<,,,>).MakeGenericType(p0, p1, typeof(bool), typeof(bool));
+                Type hookType = typeof(Action<,,,,>).MakeGenericType(origType, p0, p1, typeof(bool), typeof(bool));
+                hooks.Add(RuntimeHookHelper.Create(addMethod4, Delegate.CreateDelegate(hookType, closed)));
+                HooksInstalled++;
+            }
+            else if (addMethod3 is not null)
+            {
+                ParameterInfo[] ps = addMethod3.GetParameters();
+                Type p0 = ps[0].ParameterType;
+                Type p1 = ps[1].ParameterType;
+                MethodInfo closed = typeof(FargoParticleAndMetaballOptimizer)
+                    .GetMethod(nameof(OnAddParticleToSystem), BindingFlags.Static | BindingFlags.NonPublic)!
+                    .MakeGenericMethod(p0, p1);
+                Type origType = typeof(Action<,,>).MakeGenericType(p0, p1, typeof(bool));
+                Type hookType = typeof(Action<,,,>).MakeGenericType(origType, p0, p1, typeof(bool));
+                hooks.Add(RuntimeHookHelper.Create(addMethod3, Delegate.CreateDelegate(hookType, closed)));
+                HooksInstalled++;
             }
             else
             {
@@ -530,6 +552,36 @@ internal sealed class FargoParticleAndMetaballOptimizer
         }
 
         orig(particle, drawLayer, pixelated);
+    }
+
+    private static void OnAddParticleToSystem4<TParticle, TLayer>(
+        Action<TParticle, TLayer, bool, bool> orig,
+        TParticle particle,
+        TLayer drawLayer,
+        bool pixelated,
+        bool extraFlag)
+    {
+        FargoParticleAndMetaballOptimizer? opt = active;
+        if (opt is null || particle is null)
+        {
+            orig(particle, drawLayer, pixelated, extraFlag);
+            return;
+        }
+
+        // Respect v2.0.0.17+ 4th bool flag (ignoreLimit/important) while preserving menu/pause pool-leak fix.
+        bool block = Main.dedServ || Main.gameMenu || Main.gamePaused || (!extraFlag && opt.ShouldBlockParticle(particle));
+        if (block)
+        {
+            if (particle is IPooledParticle pooled)
+            {
+                pooled.RestInPool();
+                opt.prof.RecordPrtPoolFixed();
+            }
+            opt.prof.RecordPrtBlocked();
+            return;
+        }
+
+        orig(particle, drawLayer, pixelated, extraFlag);
     }
 
     private static void OnDrawParticlesToTargets(Action<SpriteBatch, bool> orig, SpriteBatch spriteBatch, bool pixelated)

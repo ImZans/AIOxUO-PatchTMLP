@@ -61,7 +61,7 @@ internal sealed class EnvironmentAndFrameSkipOptimizer
         envMode = cfg.EnvironmentDetail;
         isUltraPreset = cfg.IsUltra;
         isLowEndPreset = cfg.IsLowEnd;
-        frameSkipAntiSpiral = cfg.FrameSkipAntiSpiral;
+        frameSkipAntiSpiral = false;
 
         if (yieldedToUO)
             return;
@@ -73,7 +73,7 @@ internal sealed class EnvironmentAndFrameSkipOptimizer
     {
         if (yieldedToUO)
             return "envCaps=yielded(UO)";
-        return $"envCaps={envMode}, antiSpiral={(frameSkipAntiSpiral ? "opt-in" : "off")}";
+        return $"envCaps={envMode}";
     }
 
     private static FieldInfo? GetWritableIntField(Type type, string name)

@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
@@ -11,11 +12,11 @@ using Terraria.ModLoader;
 namespace Dimensity8300AIO.Shared;
 
 /// <summary>
-/// Shared CompanionMode detector and zoom-aware viewport calculator across all 7 AIO v2.0.0 modules.
-/// Detects live MobilePerfSuite v0.2.2 configuration (including CalamityPerfPatch, LuminancePerfPatch,
-/// OffscreenGoreCulling, ShaderWarmup, and Launcher render-scale env vars), UltraOptimizer,
-/// and PerformanceFixes so every AIO module guarantees zero double-hooking and zero
-/// MobilePerfGuard degradation.
+/// Shared CompanionMode detector and zoom-aware viewport calculator across all 10 AIO v3.0.0 modules.
+/// Detects live MobilePerfSuite v0.2.2.1 configuration (including CalamityPerfPatch, LuminancePerfPatch,
+/// OffscreenGoreCulling, ShaderWarmup, InterfaceListPerTick, TileBatching, Launcher render-scale env vars,
+/// PR #34 custom TML_GAME_FRAME_RATE_CAP 30-240 &amp; native RTSS pacer), UltraOptimizer, PerformanceFixes,
+/// and HighFPSSupport so every AIO module guarantees zero double-hooking and zero MobilePerfGuard degradation.
 /// </summary>
 internal sealed class AioCompanion
 {
@@ -24,6 +25,12 @@ internal sealed class AioCompanion
     internal bool IsDynamicResScaleEnabled { get; private set; }
     internal bool IsDecoupledWorldScaleEnabled { get; private set; }
     internal int LauncherRenderResolutionPercent { get; private set; } = 100;
+
+    // tML Pocket Launcher v0.2.2.1 (PR #34) custom FPS cap & native RTSS pacer
+    internal int LauncherFrameRateCap { get; private set; } = 60; // 0 = unlimited, 30..240 = explicit cap
+    internal bool IsLauncherUncapped { get; private set; }
+    internal bool IsSub60LauncherCap => IsMobileLauncher && LauncherFrameRateCap >= 30 && LauncherFrameRateCap < 60;
+    internal bool HasNativeRtssPacer { get; private set; }
 
     // True when tML Pocket Launcher v0.2.2+ is already downscaling world rendering
     internal bool IsLauncherScalingResolution =>
@@ -37,11 +44,14 @@ internal sealed class AioCompanion
     internal bool MobilePerfOffscreenGore { get; private set; } = true;
     internal bool MobilePerfThermalStepDown { get; private set; } = true;
     internal bool MobilePerfHotLoopPooling { get; private set; } = true;
+    internal bool MobilePerfTileBatching { get; private set; } = true;
     internal bool MobilePerfModPackFixes { get; private set; } = true;
     internal bool MobilePerfShaderWarmup { get; private set; } = true;
+    internal bool MobilePerfInterfaceListPerTick { get; private set; } = true;
+    internal bool MobilePerfHideOtherPlayersAttacks { get; private set; }
     internal int MobilePerfDustBudget { get; private set; } = 2000;
 
-    // Launcher v0.2.2 native mod performance patch detection (live reflection in MobileLauncher.Patches)
+    // Launcher v0.2.2+ native mod performance patch detection (live reflection in MobileLauncher.Patches)
     internal bool HasLauncherCalamityPerfPatch { get; private set; }
     internal bool HasLauncherLuminancePerfPatch { get; private set; }
 
@@ -53,6 +63,7 @@ internal sealed class AioCompanion
     // External optimizer mods (prevent any overlapping double-hook when installed together)
     internal bool HasUltraOptimizer { get; private set; }
     internal bool HasPerformanceFixes { get; private set; }
+    internal bool HasHighFpsSupport { get; private set; }
 
     // Computed CompanionMode yield decisions
     internal bool CooperateWithMobilePerf => CompanionModeEnabled && HasMobilePerfSuite;
@@ -78,6 +89,27 @@ internal sealed class AioCompanion
         YieldOverlappingToUO ||
         (CompanionModeEnabled && IsLauncherScalingResolution);
 
+    internal bool YieldFrameSkipToCompanion =>
+        YieldOverlappingToUO ||
+        (CompanionModeEnabled && (HasHighFpsSupport || HasNativeRtssPacer || IsLauncherUncapped));
+
+    internal bool YieldUiLayerPaceToCompanion =>
+        YieldOverlappingToUO ||
+        (CompanionModeEnabled && (HasPerformanceFixes || HasHighFpsSupport)) ||
+        (CooperateWithMobilePerf && MobilePerfInterfaceListPerTick);
+
+    internal bool YieldPlainTextToCompanion =>
+        YieldOverlappingToUO ||
+        (CompanionModeEnabled && HasPerformanceFixes) ||
+        (CooperateWithMobilePerf && (MobilePerfHotLoopPooling || MobilePerfTileBatching));
+
+    internal bool YieldEngineNpcCacheToCompanion =>
+        YieldOverlappingToUO || CooperateWithMobilePerf;
+
+    internal bool YieldInnoVaultTileRebuildFlushToCompanion =>
+        YieldOverlappingToUO ||
+        (CooperateWithMobilePerf && MobilePerfModPackFixes);
+
     internal bool DeferNpcHooksPriority950 =>
         CooperateWithMobilePerf && !YieldOverlappingToUO;
 
@@ -96,8 +128,6 @@ internal sealed class AioCompanion
         (CompanionModeEnabled && HasPerformanceFixes) ||
         (CooperateWithMobilePerf && (HasLauncherLuminancePerfPatch || MobilePerfHotLoopPooling || MobilePerfModPackFixes));
 
-    // Launcher v0.2.2 LuminancePerfPatch natively hooks Luminance.Core.Graphics.Particle.Spawn &
-    // MetaballManager.PrepareMetaballTargets / Update / RenderLayerWithShader when HotLoopPooling is ON.
     internal bool YieldLuminanceParticleAndMetaballToLauncher =>
         YieldOverlappingToUO ||
         (CompanionModeEnabled && HasPerformanceFixes) ||
@@ -155,10 +185,16 @@ internal sealed class AioCompanion
         MobilePerfOffscreenGore = true;
         MobilePerfThermalStepDown = true;
         MobilePerfHotLoopPooling = true;
+        MobilePerfTileBatching = true;
         MobilePerfModPackFixes = true;
         MobilePerfShaderWarmup = true;
+        MobilePerfInterfaceListPerTick = true;
+        MobilePerfHideOtherPlayersAttacks = false;
         MobilePerfDustBudget = 2000;
         LauncherRenderResolutionPercent = 100;
+        LauncherFrameRateCap = 60;
+        IsLauncherUncapped = false;
+        HasNativeRtssPacer = false;
         IsDecoupledWorldScaleEnabled = false;
         IsDynamicResScaleEnabled = false;
         HasLauncherCalamityPerfPatch = false;
@@ -168,6 +204,7 @@ internal sealed class AioCompanion
         HasPocketFargoBossPatch = false;
         HasUltraOptimizer = false;
         HasPerformanceFixes = false;
+        HasHighFpsSupport = false;
 
         Assembly? mobilePatchesAsm = null;
         bool hasMobileLauncherAsm = false;
@@ -195,6 +232,9 @@ internal sealed class AioCompanion
 
                 if (string.Equals(asmName, "PerformanceFixes", StringComparison.OrdinalIgnoreCase))
                     HasPerformanceFixes = true;
+
+                if (string.Equals(asmName, "HighFPSSupport", StringComparison.OrdinalIgnoreCase))
+                    HasHighFpsSupport = true;
             }
         }
         catch
@@ -208,6 +248,8 @@ internal sealed class AioCompanion
                 HasUltraOptimizer = true;
             if (ModLoader.HasMod("PerformanceFixes"))
                 HasPerformanceFixes = true;
+            if (ModLoader.HasMod("HighFPSSupport"))
+                HasHighFpsSupport = true;
         }
         catch
         {
@@ -237,14 +279,36 @@ internal sealed class AioCompanion
         {
             if (IsMobileLauncher)
             {
+                string mobilePatchesEnv = Environment.GetEnvironmentVariable("TML_MOBILE_PATCHES") ?? string.Empty;
+                string? capEnv = Environment.GetEnvironmentVariable("TML_GAME_FRAME_RATE_CAP");
+                int resolvedCap = 60;
+                if (!string.IsNullOrWhiteSpace(capEnv) &&
+                    int.TryParse(capEnv.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedCap))
+                {
+                    resolvedCap = parsedCap <= 0 ? 0 : Math.Clamp(parsedCap, 30, 240);
+                }
+                else if (mobilePatchesEnv.Contains("mobile-framerate", StringComparison.OrdinalIgnoreCase))
+                {
+                    resolvedCap = 120;
+                }
+                LauncherFrameRateCap = resolvedCap;
+                IsLauncherUncapped = resolvedCap == 0 || resolvedCap > 60;
+
+                // PR #34 native RTSS FramePacer detection
+                HasNativeRtssPacer = DetectLauncherRtssPacer(mobilePatchesAsm);
+
                 IsDynamicResScaleEnabled =
                     string.Equals(Environment.GetEnvironmentVariable("TML_DYNAMIC_RES_SCALE"), "1", StringComparison.Ordinal);
                 IsDecoupledWorldScaleEnabled =
                     string.Equals(Environment.GetEnvironmentVariable("TML_DECOUPLED_WORLD_SCALE"), "1", StringComparison.Ordinal);
 
                 string? rawPct = Environment.GetEnvironmentVariable("TML_RENDER_RESOLUTION_PERCENT");
-                if (!string.IsNullOrWhiteSpace(rawPct) && int.TryParse(rawPct.Trim(), out int parsedPct) && parsedPct >= 25 && parsedPct <= 100)
+                if (!string.IsNullOrWhiteSpace(rawPct) &&
+                    int.TryParse(rawPct.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedPct) &&
+                    parsedPct >= 25 && parsedPct <= 100)
+                {
                     LauncherRenderResolutionPercent = parsedPct;
+                }
             }
 
             bool? liveActive = TryReadLiveMobilePerfActive(mobilePatchesAsm);
@@ -278,6 +342,9 @@ internal sealed class AioCompanion
             IsDynamicResScaleEnabled = false;
             IsDecoupledWorldScaleEnabled = false;
             LauncherRenderResolutionPercent = 100;
+            LauncherFrameRateCap = 60;
+            IsLauncherUncapped = false;
+            HasNativeRtssPacer = false;
             HasPocketCalamityBossPatch = false;
             HasPocketWrathBossPatch = false;
             HasPocketFargoBossPatch = false;
@@ -406,13 +473,14 @@ internal sealed class AioCompanion
 
     internal string BuildSummary()
     {
-        var partners = new List<string>(3);
+        var partners = new List<string>(4);
         if (HasMobilePerfSuite) partners.Add(MobilePerfConfigLive ? "MobilePerfSuite(live)" : "MobilePerfSuite");
         if (HasUltraOptimizer) partners.Add("UltraOptimizer");
         if (HasPerformanceFixes) partners.Add("PerformanceFixes");
+        if (HasHighFpsSupport) partners.Add("HighFPSSupport");
 
         string partnerText = partners.Count > 0 ? string.Join("+", partners) : "standalone";
-        var yields = new List<string>(10);
+        var yields = new List<string>(12);
         if (YieldOverlappingToUO)
         {
             yields.Add("allUOOverlap");
@@ -423,6 +491,7 @@ internal sealed class AioCompanion
             if (YieldGoreToMobilePerf) yields.Add("Gore");
             if (YieldTileLightToMobilePerf) yields.Add("TileLight");
             if (YieldHalfResEffectRtToCompanion) yields.Add($"HalfRes(res={LauncherRenderResolutionPercent}%)");
+            if (HasNativeRtssPacer) yields.Add("RtssPacer");
             if (YieldMetaballRtToCompanion) yields.Add("MetaballRT");
             if (YieldLuminanceParticleAndMetaballToLauncher) yields.Add("LumV022");
             if (HasLauncherCalamityPerfPatch) yields.Add("CalV022");
@@ -432,8 +501,37 @@ internal sealed class AioCompanion
             if (DeferNpcHooksPriority950) yields.Add("NpcPrio950");
         }
 
+        string capStr = LauncherFrameRateCap == 0 ? "unlim" : $"{LauncherFrameRateCap}fps";
         string yieldText = yields.Count > 0 ? string.Join(",", yields) : "none";
-        return $"companion={partnerText} (mode={(CompanionModeEnabled ? "on" : "off")}, renderRes={LauncherRenderResolutionPercent}%, drs={IsDynamicResScaleEnabled}, yield=[{yieldText}])";
+        return $"companion={partnerText} (mode={(CompanionModeEnabled ? "on" : "off")}, cap={capStr}, rtss={HasNativeRtssPacer}, renderRes={LauncherRenderResolutionPercent}%, drs={IsDynamicResScaleEnabled}, yield=[{yieldText}])";
+    }
+
+    private static bool DetectLauncherRtssPacer(Assembly? mobilePatchesAsm)
+    {
+        if (mobilePatchesAsm is null)
+            return false;
+
+        try
+        {
+            Type? fp = mobilePatchesAsm.GetType("MobileLauncher.Patches.Game.FrameRate.FramePacer", throwOnError: false)
+                ?? mobilePatchesAsm.GetType("MobileLauncher.Patches.FrameRate.FramePacer", throwOnError: false);
+            if (fp is not null)
+                return true;
+
+            Type? patcher = mobilePatchesAsm.GetType("MobileLauncher.Patches.Game.FrameRate.Patcher", throwOnError: false)
+                ?? mobilePatchesAsm.GetType("MobileLauncher.Patches.FrameRate.Patcher", throwOnError: false);
+            if (patcher is not null)
+            {
+                PropertyInfo? prop = patcher.GetProperty("ActiveTargetFps", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                return prop is not null;
+            }
+        }
+        catch
+        {
+            // Ignore reflection errors.
+        }
+
+        return false;
     }
 
     private void DetectLauncherV022ModPerfPatches(Assembly? mobilePatchesAsm)
@@ -531,39 +629,34 @@ internal sealed class AioCompanion
 
                 if (TryGetPropIgnoreCase(root, "OffscreenDustCulling", out JsonElement pDust) &&
                     (pDust.ValueKind == JsonValueKind.True || pDust.ValueKind == JsonValueKind.False))
-                {
                     MobilePerfOffscreenDust = pDust.GetBoolean();
-                }
                 if (TryGetPropIgnoreCase(root, "OffscreenGoreCulling", out JsonElement pGore) &&
                     (pGore.ValueKind == JsonValueKind.True || pGore.ValueKind == JsonValueKind.False))
-                {
                     MobilePerfOffscreenGore = pGore.GetBoolean();
-                }
                 if (TryGetPropIgnoreCase(root, "HotLoopPooling", out JsonElement pHot) &&
                     (pHot.ValueKind == JsonValueKind.True || pHot.ValueKind == JsonValueKind.False))
-                {
                     MobilePerfHotLoopPooling = pHot.GetBoolean();
-                }
+                if (TryGetPropIgnoreCase(root, "TileBatching", out JsonElement pTile) &&
+                    (pTile.ValueKind == JsonValueKind.True || pTile.ValueKind == JsonValueKind.False))
+                    MobilePerfTileBatching = pTile.GetBoolean();
                 if (TryGetPropIgnoreCase(root, "ModPackFixes", out JsonElement pModPack) &&
                     (pModPack.ValueKind == JsonValueKind.True || pModPack.ValueKind == JsonValueKind.False))
-                {
                     MobilePerfModPackFixes = pModPack.GetBoolean();
-                }
                 if (TryGetPropIgnoreCase(root, "ShaderWarmup", out JsonElement pWarmup) &&
                     (pWarmup.ValueKind == JsonValueKind.True || pWarmup.ValueKind == JsonValueKind.False))
-                {
                     MobilePerfShaderWarmup = pWarmup.GetBoolean();
-                }
+                if (TryGetPropIgnoreCase(root, "InterfaceListPerTick", out JsonElement pUi) &&
+                    (pUi.ValueKind == JsonValueKind.True || pUi.ValueKind == JsonValueKind.False))
+                    MobilePerfInterfaceListPerTick = pUi.GetBoolean();
+                if (TryGetPropIgnoreCase(root, "HideOtherPlayersAttacks", out JsonElement pOther) &&
+                    (pOther.ValueKind == JsonValueKind.True || pOther.ValueKind == JsonValueKind.False))
+                    MobilePerfHideOtherPlayersAttacks = pOther.GetBoolean();
                 if (TryGetPropIgnoreCase(root, "MaxActiveDustBudget", out JsonElement pBudget) &&
                     pBudget.TryGetInt32(out int budgetVal))
-                {
                     MobilePerfDustBudget = budgetVal < 0 ? 0 : budgetVal;
-                }
                 if (TryGetPropIgnoreCase(root, "ThermalAutoStepDown", out JsonElement pThermal) &&
                     (pThermal.ValueKind == JsonValueKind.True || pThermal.ValueKind == JsonValueKind.False))
-                {
                     MobilePerfThermalStepDown = pThermal.GetBoolean();
-                }
                 return;
             }
         }
@@ -595,10 +688,16 @@ internal sealed class AioCompanion
                 MobilePerfOffscreenGore = goreCull;
             if (cfgType.GetProperty("HotLoopPooling", pFlags)?.GetValue(cfg) is bool hotLoop)
                 MobilePerfHotLoopPooling = hotLoop;
+            if (cfgType.GetProperty("TileBatching", pFlags)?.GetValue(cfg) is bool tileBatch)
+                MobilePerfTileBatching = tileBatch;
             if (cfgType.GetProperty("ModPackFixes", pFlags)?.GetValue(cfg) is bool modPack)
                 MobilePerfModPackFixes = modPack;
             if (cfgType.GetProperty("ShaderWarmup", pFlags)?.GetValue(cfg) is bool shaderWarmup)
                 MobilePerfShaderWarmup = shaderWarmup;
+            if (cfgType.GetProperty("InterfaceListPerTick", pFlags)?.GetValue(cfg) is bool uiList)
+                MobilePerfInterfaceListPerTick = uiList;
+            if (cfgType.GetProperty("HideOtherPlayersAttacks", pFlags)?.GetValue(cfg) is bool hideOther)
+                MobilePerfHideOtherPlayersAttacks = hideOther;
             if (cfgType.GetProperty("MaxActiveDustBudget", pFlags)?.GetValue(cfg) is int dustBudget)
                 MobilePerfDustBudget = dustBudget;
 

@@ -22,6 +22,9 @@ internal sealed class OverhaulModuleConfig
     internal int PrtSpawnKeepPercent { get; private set; } = 70;
     internal bool ThrottleTileProcessors { get; private set; } = true;
     internal string ThrottleRenderHandles { get; private set; } = "adaptive";
+    internal bool InnoVaultV2Batch { get; private set; } = true;
+    internal string SwordSwingFx { get; private set; } = "auto"; // auto, off, reduced, minimal
+    internal string BrutalScreenFx { get; private set; } = "auto"; // auto, keep, boss_adaptive, off
     internal string FilterMode { get; private set; } = "adaptive";
     internal bool OptimizeClientConfig { get; private set; } = true;
     internal bool FixRenderTargetLeak { get; private set; } = true;
@@ -54,6 +57,9 @@ internal sealed class OverhaulModuleConfig
         cfg.PrtSpawnKeepPercent = AioSettings.ReadInt(settings, "prtSpawnKeepPercent", 70, 15, 100);
         cfg.ThrottleTileProcessors = AioSettings.ReadBool(settings, "throttleTileProcessors", true);
         cfg.ThrottleRenderHandles = AioSettings.ReadChoice(settings, "throttleRenderHandles", "adaptive", "adaptive", "boss_only", "off");
+        cfg.InnoVaultV2Batch = AioSettings.ReadBool(settings, "innoVaultV2Batch", true);
+        cfg.SwordSwingFx = AioSettings.ReadChoice(settings, "swordSwingFx", "auto", "auto", "off", "reduced", "minimal");
+        cfg.BrutalScreenFx = AioSettings.ReadChoice(settings, "brutalScreenFx", "auto", "auto", "keep", "boss_adaptive", "off");
         cfg.FilterMode = AioSettings.ReadChoice(settings, "filterMode", "adaptive", "adaptive", "off", "keep");
         cfg.OptimizeClientConfig = AioSettings.ReadBool(settings, "optimizeClientConfig", true);
         cfg.FixRenderTargetLeak = AioSettings.ReadBool(settings, "fixRenderTargetLeak", true);
@@ -62,15 +68,15 @@ internal sealed class OverhaulModuleConfig
 
         if (cfg.IsLowEnd)
         {
-            cfg.MaxInnoVaultParticles = Math.Min(cfg.MaxInnoVaultParticles, 95);
-            cfg.PrtSpawnKeepPercent = Math.Min(cfg.PrtSpawnKeepPercent, 35);
+            cfg.MaxInnoVaultParticles = Math.Min(cfg.MaxInnoVaultParticles, 90);
+            cfg.PrtSpawnKeepPercent = Math.Min(cfg.PrtSpawnKeepPercent, 32);
             cfg.OnikiriPetalScale = Math.Min(cfg.OnikiriPetalScale, 15);
             if (cfg.MobileScreenSafe == "adaptive")
                 cfg.MobileScreenSafe = "always";
         }
         else if (cfg.IsUltra)
         {
-            cfg.MaxInnoVaultParticles = Math.Min(cfg.MaxInnoVaultParticles, 130);
+            cfg.MaxInnoVaultParticles = Math.Min(cfg.MaxInnoVaultParticles, 125);
             cfg.PrtSpawnKeepPercent = Math.Min(cfg.PrtSpawnKeepPercent, 45);
             cfg.OnikiriPetalScale = Math.Min(cfg.OnikiriPetalScale, 25);
             if (cfg.MobileScreenSafe == "adaptive")
@@ -78,28 +84,54 @@ internal sealed class OverhaulModuleConfig
         }
         else if (cfg.IsPerformance)
         {
-            cfg.MaxInnoVaultParticles = Math.Min(cfg.MaxInnoVaultParticles, 175);
-            cfg.PrtSpawnKeepPercent = Math.Min(cfg.PrtSpawnKeepPercent, 58);
+            cfg.MaxInnoVaultParticles = Math.Min(cfg.MaxInnoVaultParticles, 165);
+            cfg.PrtSpawnKeepPercent = Math.Min(cfg.PrtSpawnKeepPercent, 55);
         }
 
         return cfg;
     }
 
-    internal int EffectivePrtBudget(int state, bool bossActive, bool bulletHell)
+    internal int EffectiveSwordSwingKeepPercent(int state, bool bossActive)
+    {
+        string mode = SwordSwingFx;
+        if (mode == "off")
+            return 100;
+
+        if (mode == "minimal")
+            return bossActive || state >= AioThermalGovernor.StateWarm ? 20 : 30;
+        if (mode == "reduced")
+            return bossActive || state >= AioThermalGovernor.StateWarm ? 45 : 60;
+
+        // auto: follows preset + combat load
+        if (IsLowEnd)
+            return bossActive || state >= AioThermalGovernor.StateWarm ? 20 : 35;
+        if (IsUltra)
+            return bossActive || state >= AioThermalGovernor.StateWarm ? 28 : 45;
+        if (IsPerformance)
+            return state == AioThermalGovernor.StateHot ? 35 : (bossActive || state == AioThermalGovernor.StateWarm ? 50 : 70);
+        return state == AioThermalGovernor.StateHot ? 45 : (bossActive ? 65 : 85);
+    }
+
+    internal int EffectivePrtBudget(int state, bool bossActive, bool bulletHell, int targetedDelta = 0)
     {
         int cap = MaxInnoVaultParticles;
         if (state == AioThermalGovernor.StateHot)
             cap = Math.Max(40, (int)(cap * (IsLowEnd ? 0.35 : 0.45)));
         else if (state == AioThermalGovernor.StateWarm || bossActive)
-            cap = Math.Max(60, (int)(cap * (IsLowEnd ? 0.58 : 0.70)));
+            cap = Math.Max(55, (int)(cap * (IsLowEnd ? 0.55 : 0.68)));
 
         if (bulletHell)
             cap = Math.Max(40, (int)(cap * 0.80));
 
+        if (targetedDelta > 0)
+            cap = Math.Max(40, (int)(cap * (1.0 - targetedDelta * 0.14)));
+        else if (targetedDelta < 0)
+            cap = Math.Min(MaxInnoVaultParticles, (int)(cap * 1.15));
+
         return cap;
     }
 
-    internal int EffectivePrtKeepPercent(int state, bool bossActive, bool bulletHell)
+    internal int EffectivePrtKeepPercent(int state, bool bossActive, bool bulletHell, int targetedDelta = 0)
     {
         int keep = state switch
         {
@@ -110,6 +142,11 @@ internal sealed class OverhaulModuleConfig
 
         if (bulletHell)
             keep = Math.Max(15, keep - 15);
+
+        if (targetedDelta > 0)
+            keep = Math.Max(15, keep - targetedDelta * 10);
+        else if (targetedDelta < 0)
+            keep = Math.Min(100, keep + 10);
 
         return keep;
     }

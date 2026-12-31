@@ -11,7 +11,7 @@ using Terraria.Graphics.Capture;
 using Terraria.Graphics.Effects;
 using Terraria.Graphics.Shaders;
 
-namespace Dimensity8300AIO.Core;
+namespace Dimensity8300AIO.SubCore;
 
 /// <summary>
 /// Port of UltraOptimizer v5.1.0.4 Scoped Scaled Full-Screen Effect Shader Optimizer (zero compile-time MonoMod):
@@ -62,6 +62,8 @@ internal sealed class HalfResEffectRtOptimizer
     private int halfH;
     private uint lastUsedTick;
     private bool inHalfResPass;
+    private bool faulted;
+    private AioPatchHealth? healthRef;
 
     private volatile bool active;
     private bool yieldedToCompanion;
@@ -78,16 +80,19 @@ internal sealed class HalfResEffectRtOptimizer
     internal bool YieldedToCompanion => yieldedToCompanion;
     internal string YieldReason => yieldReason;
     internal bool UsedPriorityNeg500 => usedPriorityNeg500;
+    internal bool IsFaulted => faulted;
     internal int HookCount => endCaptureHook is not null ? 1 : 0;
     internal uint ScaledFramesRendered { get; private set; }
 
-    internal void Bind(CoreConfig cfg, AioCompanion companion, AioPatchHealth health)
+    internal void Bind(SubCoreConfig cfg, AioCompanion companion, AioPatchHealth health)
     {
         mode = cfg.EffectResolution;
         isLowEnd = cfg.IsLowEnd;
         isUltra = cfg.IsUltra;
         isPerformance = cfg.IsPerformance;
         activeInstance = this;
+        healthRef = health;
+        faulted = false;
         yieldedToCompanion = false;
         yieldReason = string.Empty;
 
@@ -271,6 +276,7 @@ internal sealed class HalfResEffectRtOptimizer
     {
         HalfResEffectRtOptimizer? opt = activeInstance;
         if (opt is null ||
+            opt.faulted ||
             opt.inHalfResPass ||
             !opt.active ||
             Main.dedServ ||
@@ -337,6 +343,10 @@ internal sealed class HalfResEffectRtOptimizer
         Action? savedPostDraw = null;
         bool detachedPostDraw = false;
         bool succeeded = false;
+        bool sbActive = false;
+        bool origCalled = false;
+        bool origReturned = false;
+        bool fallbackToOrig = false;
         try
         {
             if (opt.getOnPostDraw is not null && opt.setOnPostDraw is not null)
@@ -358,12 +368,16 @@ internal sealed class HalfResEffectRtOptimizer
                 SamplerState.LinearClamp,
                 DepthStencilState.None,
                 RasterizerState.CullNone);
+            sbActive = true;
             sb.Draw(screenTarget1, new Rectangle(0, 0, opt.halfW, opt.halfH), Color.White);
             sb.End();
+            sbActive = false;
             gd.Textures[0] = null;
 
             // 2. Execute FilterManager shader chain at reduced resolution into halfOut
+            origCalled = true;
             orig(self, opt.halfOut!, opt.halfRt1!, opt.halfRt2!, clearColor);
+            origReturned = true;
 
             // 3. Smoothly bilinear-upscale halfOut -> finalTexture (backbuffer or target) before UI & OnPostDraw
             gd.SetRenderTarget(finalTexture);
@@ -379,25 +393,35 @@ internal sealed class HalfResEffectRtOptimizer
                 SamplerState.LinearClamp,
                 DepthStencilState.None,
                 RasterizerState.CullNone);
+            sbActive = true;
             sb.Draw(opt.halfOut!, new Rectangle(0, 0, outW, outH), Color.White);
             sb.End();
+            sbActive = false;
             // Mali / GLES3 / ANGLE FBO feedback safety: unbind halfOut from sampler 0
             gd.Textures[0] = null;
 
             unchecked { opt.ScaledFramesRendered++; }
             succeeded = true;
         }
-        catch
+        catch (Exception ex)
         {
-            try { sb.End(); } catch { }
+            if (sbActive)
+            {
+                try { sb.End(); } catch { }
+                sbActive = false;
+            }
             try { gd.Textures[0] = null; } catch { }
             try { gd.SetRenderTarget(finalTexture); } catch { }
-            if (detachedPostDraw && opt.setOnPostDraw is not null)
-            {
-                try { opt.setOnPostDraw(self, savedPostDraw); } catch { }
-                detachedPostDraw = false;
-            }
-            orig(self, finalTexture, screenTarget1, screenTarget2, clearColor);
+
+            // UO v5.1.1.3 safety: never swallow exceptions thrown inside orig, and never double-invoke orig after it ran.
+            if (origCalled && !origReturned)
+                throw;
+
+            opt.faulted = true;
+            opt.healthRef?.RecordAutoDisabled("HalfResRT", $"tripped:{ex.GetType().Name}");
+            Console.WriteLine($"[AIO:sub_core] HalfResEffectRt circuit-breaker tripped (reverted to native res): {ex.Message}");
+            opt.DisposeHalfTargets();
+            fallbackToOrig = !origCalled;
         }
         finally
         {
@@ -406,6 +430,12 @@ internal sealed class HalfResEffectRtOptimizer
                 try { opt.setOnPostDraw(self, savedPostDraw); } catch { }
             }
             opt.inHalfResPass = false;
+        }
+
+        if (fallbackToOrig)
+        {
+            orig(self, finalTexture, screenTarget1, screenTarget2, clearColor);
+            return;
         }
 
         if (succeeded && savedPostDraw is not null)
@@ -482,7 +512,7 @@ internal sealed class HalfResEffectRtOptimizer
             Expression body = Expression.Field(pSelf, field);
             if (body.Type != typeof(TVal))
                 body = Expression.Convert(body, typeof(TVal));
-            return Expression.Lambda<Func<TTarget, TVal>>(body, pSelf).Compile();
+            return Expression.Lambda<Func<TTarget, TVal>>(body, pSelf).Compile(preferInterpretation: true);
         }
         catch
         {
@@ -498,7 +528,7 @@ internal sealed class HalfResEffectRtOptimizer
             ParameterExpression pVal = Expression.Parameter(typeof(TVal), "val");
             Expression valExpr = pVal.Type == field.FieldType ? (Expression)pVal : Expression.Convert(pVal, field.FieldType);
             return Expression.Lambda<Action<TTarget, TVal>>(
-                Expression.Assign(Expression.Field(pSelf, field), valExpr), pSelf, pVal).Compile();
+                Expression.Assign(Expression.Field(pSelf, field), valExpr), pSelf, pVal).Compile(preferInterpretation: true);
         }
         catch
         {
@@ -510,6 +540,8 @@ internal sealed class HalfResEffectRtOptimizer
     {
         active = false;
         inHalfResPass = false;
+        faulted = false;
+        healthRef = null;
         if (ReferenceEquals(activeInstance, this))
             activeInstance = null;
 

@@ -11,17 +11,18 @@ namespace Dimensity8300AIO.Shared;
 
 /// <summary>
 /// Cross-ALC coordination bridge using strictly BCL types stored in AppDomain data slots
-/// "D8300AIO.Hub.v2" and "D8300AIO.Flags.v2". Because tML-Pocket-Launcher loads each feature
+/// "D8300AIO.Hub.v3" and "D8300AIO.Flags.v3". Because tML-Pocket-Launcher loads each feature
 /// in manifest.json inside its own collectible AssemblyLoadContext, no custom types may be
 /// shared across modules.
 /// When AIO CORE (core_uo) is enabled, it hosts a single Main.OnPreDraw subscriber + single
 /// Main.DoUpdateInWorld hook and broadcasts ticks/frames plus live TargetedThrottleEngine
-/// deltas to all 6 downstream modules (AIO 1-5 &amp; AIO LE) with zero per-tick allocations.
+/// deltas to all 10 downstream modules (AIO SUB-CORE, AIO 1-5, AIO LEC, AIO LEF, AIO LEW,
+/// AIO OC DEBUG) with zero per-tick allocations.
 /// </summary>
 internal static class AioHubSchema
 {
-    internal const string SlotKey = "D8300AIO.Hub.v2";
-    internal const string FlagsSlotKey = "D8300AIO.Flags.v2";
+    internal const string SlotKey = "D8300AIO.Hub.v3";
+    internal const string FlagsSlotKey = "D8300AIO.Flags.v3";
 
     internal const int SlotLock = 0;
     internal const int SlotInts = 1;
@@ -32,7 +33,7 @@ internal static class AioHubSchema
     internal const int SlotModuleSummaries = 6;
     internal const int SlotCount = 7;
 
-    // Int array indices inside D8300AIO.Hub.v2
+    // Int array indices inside D8300AIO.Hub.v3 (24 slots)
     internal const int IntHubActive = 0;
     internal const int IntThermalState = 1;
     internal const int IntBossActive = 2;
@@ -48,14 +49,39 @@ internal static class AioHubSchema
     internal const int IntTargetedParallaxDelta = 12;
     internal const int IntTargetedAfterimageDelta = 13;
     internal const int IntTargetedDebuffDelta = 14;
-    internal const int IntCount = 16;
+    internal const int IntLauncherFpsCap = 15; // 0=unlimited, 30..240
+    internal const int IntSubCoreHooks = 16;
+    internal const int IntFargoLeProfile = 17; // 0=off, 1=balanced_le, 2=ultra_4gb, 3=extreme_3gb
+    internal const int IntFargoLeHooks = 18;
+    internal const int IntOcDebugActive = 19;
+    internal const int IntOcIgnoreThermal = 20;
+    internal const int IntOcSuppressGcTrim = 21;
+    internal const int IntLowEndFargoActive = 22;
+    internal const int IntFargoBaseActive = 23;
+    internal const int IntCount = 24;
 
     // Cross-ALC module ownership flags (works even when AIO CORE is OFF!)
     internal const int FlagCalamityBaseActive = 0;
     internal const int FlagLowEndCalamityActive = 1;
     internal const int FlagDisablePreload = 2;
     internal const int FlagCalamityLeOwnsSharedHooks = 3;
-    internal const int FlagCount = 4;
+    internal const int FlagSubCoreActive = 4;
+    internal const int FlagFargoBaseActive = 5;
+    internal const int FlagLowEndFargoActive = 6;
+    internal const int FlagFargoLefOwnsSharedHooks = 7;
+    internal const int FlagLowRamGuardOwner = 8; // 0=none, 1=AIO_LEC, 2=AIO_LEF, 3=AIO_LEW
+    internal const int FlagOcDebugActive = 9;
+    internal const int FlagOcIgnoreThermal = 10;
+    internal const int FlagOcSuppressGcTrim = 11;
+    internal const int FlagWotgBaseActive = 12;
+    internal const int FlagLowEndWotgActive = 13;
+    internal const int FlagWotgLewOwnsSharedHooks = 14;
+    internal const int FlagCount = 16;
+
+    internal const int RamOwnerNone = 0;
+    internal const int RamOwnerLec = 1;
+    internal const int RamOwnerLef = 2;
+    internal const int RamOwnerLew = 3;
 
     // Float array indices
     internal const int FloatRenderFps = 0;
@@ -118,11 +144,11 @@ internal static class AioHubSchema
             Volatile.Read(ref ints[IntHubActive]) == 1)
         {
             int master = Volatile.Read(ref ints[IntMasterTargetFps]);
-            if (master >= 30 && master <= 120)
+            if (master >= 30 && master <= 240)
                 return master;
         }
 
-        return Math.Clamp(fallbackTargetFps, 30, 120);
+        return Math.Clamp(fallbackTargetFps, 30, 240);
     }
 
     internal static bool ResolveCompanionMode(bool fallbackCompanionMode)
@@ -141,8 +167,18 @@ internal static class AioHubSchema
     {
         try
         {
-            if (AppDomain.CurrentDomain.GetData(FlagsSlotKey) is int[] existing && existing.Length >= FlagCount)
-                return existing;
+            if (AppDomain.CurrentDomain.GetData(FlagsSlotKey) is int[] existing)
+            {
+                if (existing.Length >= FlagCount)
+                    return existing;
+
+                int[] resized = new int[FlagCount];
+                Array.Copy(existing, resized, existing.Length);
+                AppDomain.CurrentDomain.SetData(FlagsSlotKey, resized);
+                if (AppDomain.CurrentDomain.GetData(FlagsSlotKey) is int[] afterResize && afterResize.Length >= FlagCount)
+                    return afterResize;
+                return resized;
+            }
 
             int[] created = new int[FlagCount];
             AppDomain.CurrentDomain.SetData(FlagsSlotKey, created);
@@ -167,12 +203,33 @@ internal static class AioHubSchema
 
         if (TryGetHub(out _, out int[]? ints, out _, out _, out _, out _, out _) && ints is not null && ints.Length >= IntCount)
         {
-            if (flagIndex == FlagLowEndCalamityActive)
-                Volatile.Write(ref ints[IntLowEndCalamityActive], val);
-            else if (flagIndex == FlagCalamityBaseActive)
-                Volatile.Write(ref ints[IntCalamityBaseActive], val);
-            else if (flagIndex == FlagDisablePreload)
-                Volatile.Write(ref ints[IntDisablePreload], val);
+            switch (flagIndex)
+            {
+                case FlagLowEndCalamityActive:
+                    Volatile.Write(ref ints[IntLowEndCalamityActive], val);
+                    break;
+                case FlagCalamityBaseActive:
+                    Volatile.Write(ref ints[IntCalamityBaseActive], val);
+                    break;
+                case FlagDisablePreload:
+                    Volatile.Write(ref ints[IntDisablePreload], val);
+                    break;
+                case FlagLowEndFargoActive:
+                    Volatile.Write(ref ints[IntLowEndFargoActive], val);
+                    break;
+                case FlagFargoBaseActive:
+                    Volatile.Write(ref ints[IntFargoBaseActive], val);
+                    break;
+                case FlagOcDebugActive:
+                    Volatile.Write(ref ints[IntOcDebugActive], val);
+                    break;
+                case FlagOcIgnoreThermal:
+                    Volatile.Write(ref ints[IntOcIgnoreThermal], val);
+                    break;
+                case FlagOcSuppressGcTrim:
+                    Volatile.Write(ref ints[IntOcSuppressGcTrim], val);
+                    break;
+            }
         }
     }
 
@@ -183,7 +240,7 @@ internal static class AioHubSchema
 
         try
         {
-            if (AppDomain.CurrentDomain.GetData(FlagsSlotKey) is int[] flags && flags.Length >= FlagCount)
+            if (AppDomain.CurrentDomain.GetData(FlagsSlotKey) is int[] flags && flags.Length > flagIndex)
             {
                 if (Volatile.Read(ref flags[flagIndex]) != 0)
                     return true;
@@ -196,21 +253,108 @@ internal static class AioHubSchema
 
         if (TryGetHub(out _, out int[]? ints, out _, out _, out _, out _, out _) && ints is not null && ints.Length >= IntCount)
         {
-            if (flagIndex == FlagLowEndCalamityActive)
-                return Volatile.Read(ref ints[IntLowEndCalamityActive]) != 0;
-            if (flagIndex == FlagCalamityBaseActive)
-                return Volatile.Read(ref ints[IntCalamityBaseActive]) != 0;
-            if (flagIndex == FlagDisablePreload)
-                return Volatile.Read(ref ints[IntDisablePreload]) != 0;
+            return flagIndex switch
+            {
+                FlagLowEndCalamityActive => Volatile.Read(ref ints[IntLowEndCalamityActive]) != 0,
+                FlagCalamityBaseActive => Volatile.Read(ref ints[IntCalamityBaseActive]) != 0,
+                FlagDisablePreload => Volatile.Read(ref ints[IntDisablePreload]) != 0,
+                FlagLowEndFargoActive => Volatile.Read(ref ints[IntLowEndFargoActive]) != 0,
+                FlagFargoBaseActive => Volatile.Read(ref ints[IntFargoBaseActive]) != 0,
+                FlagOcDebugActive => Volatile.Read(ref ints[IntOcDebugActive]) != 0,
+                FlagOcIgnoreThermal => Volatile.Read(ref ints[IntOcIgnoreThermal]) != 0,
+                FlagOcSuppressGcTrim => Volatile.Read(ref ints[IntOcSuppressGcTrim]) != 0,
+                _ => false,
+            };
         }
 
         return false;
     }
 
+    internal static bool TryClaimLowRamGuardOwner(int ownerId)
+    {
+        if (ownerId <= RamOwnerNone)
+            return false;
+
+        int[] flags = GetOrCreateFlags();
+        int prev = Interlocked.CompareExchange(ref flags[FlagLowRamGuardOwner], ownerId, RamOwnerNone);
+        return prev == RamOwnerNone || prev == ownerId;
+    }
+
+    internal static void ReleaseLowRamGuardOwner(int ownerId)
+    {
+        if (ownerId <= RamOwnerNone)
+            return;
+
+        try
+        {
+            if (AppDomain.CurrentDomain.GetData(FlagsSlotKey) is int[] flags && flags.Length > FlagLowRamGuardOwner)
+                Interlocked.CompareExchange(ref flags[FlagLowRamGuardOwner], RamOwnerNone, ownerId);
+        }
+        catch
+        {
+            // Ignore.
+        }
+    }
+
+    internal static int ReadLowRamGuardOwner()
+    {
+        try
+        {
+            if (AppDomain.CurrentDomain.GetData(FlagsSlotKey) is int[] flags && flags.Length > FlagLowRamGuardOwner)
+                return Volatile.Read(ref flags[FlagLowRamGuardOwner]);
+        }
+        catch
+        {
+            // Ignore.
+        }
+        return RamOwnerNone;
+    }
+
+    internal static void WriteHubInt(int hubIntSlot, int value)
+    {
+        if ((uint)hubIntSlot >= IntCount)
+            return;
+
+        if (TryGetHub(out _, out int[]? ints, out _, out _, out _, out _, out _) &&
+            ints is not null && ints.Length >= IntCount)
+        {
+            Volatile.Write(ref ints[hubIntSlot], value);
+        }
+    }
+
+    internal static int ReadHubInt(int hubIntSlot, int fallback = 0)
+    {
+        if ((uint)hubIntSlot >= IntCount)
+            return fallback;
+
+        if (TryGetHub(out _, out int[]? ints, out _, out _, out _, out _, out _) &&
+            ints is not null && ints.Length >= IntCount)
+        {
+            return Volatile.Read(ref ints[hubIntSlot]);
+        }
+
+        return fallback;
+    }
+
     internal static bool IsLowEndCalamityActive => ReadCrossFlag(FlagLowEndCalamityActive);
     internal static bool IsCalamityBaseActive => ReadCrossFlag(FlagCalamityBaseActive);
-    internal static bool IsPreloadDisabledByHub => ReadCrossFlag(FlagDisablePreload) || ReadCrossFlag(FlagLowEndCalamityActive);
     internal static bool DoesCalamityLeOwnSharedHooks => ReadCrossFlag(FlagCalamityLeOwnsSharedHooks);
+    internal static bool IsSubCoreActive => ReadCrossFlag(FlagSubCoreActive);
+    internal static bool IsFargoBaseActive => ReadCrossFlag(FlagFargoBaseActive);
+    internal static bool IsLowEndFargoActive => ReadCrossFlag(FlagLowEndFargoActive);
+    internal static bool DoesFargoLefOwnSharedHooks => ReadCrossFlag(FlagFargoLefOwnsSharedHooks);
+    internal static bool IsWotgBaseActive => ReadCrossFlag(FlagWotgBaseActive);
+    internal static bool IsLowEndWotgActive => ReadCrossFlag(FlagLowEndWotgActive);
+    internal static bool DoesWotgLewOwnSharedHooks => ReadCrossFlag(FlagWotgLewOwnsSharedHooks);
+    internal static bool IsOcDebugActive => ReadCrossFlag(FlagOcDebugActive);
+    internal static bool IsOcIgnoreThermal => ReadCrossFlag(FlagOcIgnoreThermal);
+    internal static bool IsOcSuppressGcTrim => ReadCrossFlag(FlagOcSuppressGcTrim);
+
+    internal static bool IsPreloadDisabledByHub =>
+        ReadCrossFlag(FlagDisablePreload) ||
+        ReadCrossFlag(FlagLowEndCalamityActive) ||
+        ReadCrossFlag(FlagLowEndFargoActive) ||
+        ReadCrossFlag(FlagLowEndWotgActive);
 
     internal static int ReadTargetedDelta(int hubIntSlot)
     {
@@ -226,6 +370,24 @@ internal static class AioHubSchema
         }
 
         return 0;
+    }
+
+    internal static string ReadAttachedModulesSnapshot()
+    {
+        if (TryGetHub(out object? sLock, out _, out _, out _, out _, out _, out Dictionary<string, string>? summaries) &&
+            sLock is not null && summaries is not null)
+        {
+            lock (sLock)
+            {
+                if (summaries.Count == 0)
+                    return "none";
+                var parts = new List<string>(summaries.Count);
+                foreach (KeyValuePair<string, string> kv in summaries)
+                    parts.Add($"{kv.Key}({kv.Value})");
+                return string.Join(", ", parts);
+            }
+        }
+        return "hub_off";
     }
 
     internal static bool TryGetHub(
@@ -271,8 +433,8 @@ internal static class AioHubSchema
 }
 
 /// <summary>
-/// Owned by AIO CORE (core_uo): publishes the cross-ALC hub and broadcasts Main.OnPreDraw,
-/// Main.DoUpdateInWorld, and TargetedThrottleEngine deltas to all attached AIO mod modules
+/// Owned by AIO CORE (core_uo): publishes the cross-ALC hub v3 and broadcasts Main.OnPreDraw,
+/// Main.DoUpdateInWorld, and TargetedThrottleEngine deltas to all attached AIO modules
 /// with zero per-tick allocations.
 /// </summary>
 internal sealed class AioHubHost : IDisposable
@@ -291,23 +453,32 @@ internal sealed class AioHubHost : IDisposable
     private uint drawFrameCounter;
     private bool published;
 
-    internal void Publish(string masterPreset, int targetFps, bool companionMode, bool disablePreload)
+    internal void Publish(string masterPreset, int targetFps, bool companionMode, bool disablePreload, int launcherFpsCap = 60)
     {
         ints[AioHubSchema.IntHubActive] = 1;
         ints[AioHubSchema.IntThermalState] = AioThermalGovernor.StateCool;
         ints[AioHubSchema.IntBossActive] = 0;
         ints[AioHubSchema.IntHostileProjCount] = 0;
         ints[AioHubSchema.IntMasterPresetCode] = AioHubSchema.EncodePreset(masterPreset);
-        ints[AioHubSchema.IntMasterTargetFps] = Math.Clamp(targetFps, 30, 120);
+        ints[AioHubSchema.IntMasterTargetFps] = Math.Clamp(targetFps, 30, 240);
         ints[AioHubSchema.IntCompanionMode] = companionMode ? 1 : 0;
         ints[AioHubSchema.IntLowEndCalamityActive] = AioHubSchema.ReadCrossFlag(AioHubSchema.FlagLowEndCalamityActive) ? 1 : 0;
         ints[AioHubSchema.IntCalamityBaseActive] = AioHubSchema.ReadCrossFlag(AioHubSchema.FlagCalamityBaseActive) ? 1 : 0;
-        ints[AioHubSchema.IntDisablePreload] = (disablePreload || AioHubSchema.ReadCrossFlag(AioHubSchema.FlagDisablePreload)) ? 1 : 0;
+        ints[AioHubSchema.IntDisablePreload] = (disablePreload || AioHubSchema.IsPreloadDisabledByHub) ? 1 : 0;
         ints[AioHubSchema.IntTargetedDustDelta] = 0;
         ints[AioHubSchema.IntTargetedParticleDelta] = 0;
         ints[AioHubSchema.IntTargetedParallaxDelta] = 0;
         ints[AioHubSchema.IntTargetedAfterimageDelta] = 0;
         ints[AioHubSchema.IntTargetedDebuffDelta] = 0;
+        ints[AioHubSchema.IntLauncherFpsCap] = launcherFpsCap;
+        ints[AioHubSchema.IntSubCoreHooks] = 0;
+        ints[AioHubSchema.IntFargoLeProfile] = 0;
+        ints[AioHubSchema.IntFargoLeHooks] = 0;
+        ints[AioHubSchema.IntOcDebugActive] = AioHubSchema.ReadCrossFlag(AioHubSchema.FlagOcDebugActive) ? 1 : 0;
+        ints[AioHubSchema.IntOcIgnoreThermal] = AioHubSchema.ReadCrossFlag(AioHubSchema.FlagOcIgnoreThermal) ? 1 : 0;
+        ints[AioHubSchema.IntOcSuppressGcTrim] = AioHubSchema.ReadCrossFlag(AioHubSchema.FlagOcSuppressGcTrim) ? 1 : 0;
+        ints[AioHubSchema.IntLowEndFargoActive] = AioHubSchema.ReadCrossFlag(AioHubSchema.FlagLowEndFargoActive) ? 1 : 0;
+        ints[AioHubSchema.IntFargoBaseActive] = AioHubSchema.ReadCrossFlag(AioHubSchema.FlagFargoBaseActive) ? 1 : 0;
 
         floats[AioHubSchema.FloatRenderFps] = 60f;
         floats[AioHubSchema.FloatSmoothedMs] = 16.67f;
@@ -348,9 +519,17 @@ internal sealed class AioHubHost : IDisposable
         Volatile.Read(ref ints[AioHubSchema.IntLowEndCalamityActive]) != 0 ||
         AioHubSchema.IsLowEndCalamityActive;
 
+    internal bool IsLowEndFargoActive =>
+        Volatile.Read(ref ints[AioHubSchema.IntLowEndFargoActive]) != 0 ||
+        AioHubSchema.IsLowEndFargoActive;
+
+    internal bool IsLowEndWotgActive => AioHubSchema.IsLowEndWotgActive;
+
     internal bool IsPreloadDisabled =>
         Volatile.Read(ref ints[AioHubSchema.IntDisablePreload]) != 0 ||
-        IsLowEndCalamityActive;
+        IsLowEndCalamityActive ||
+        IsLowEndFargoActive ||
+        IsLowEndWotgActive;
 
     internal void BroadcastPreDraw()
     {
@@ -429,7 +608,7 @@ internal sealed class AioHubHost : IDisposable
 }
 
 /// <summary>
-/// Used by each downstream module (AIO 1-5 and AIO LE).
+/// Used by each downstream module (AIO SUB-CORE, AIO 1-5, AIO LEC, AIO LEF, AIO OC DEBUG).
 /// Plugs directly into AIO CORE's shared hub when active (0 extra Main.DoUpdateInWorld hooks
 /// and 0 extra Main.OnPreDraw subscribers). Automatically falls back to a standalone
 /// OnPreDraw + DoUpdateInWorld driver if AIO CORE is disabled by the user.
@@ -495,6 +674,11 @@ internal sealed class AioHubClient : IDisposable
         }
     }
 
+    internal int TargetedDustDelta =>
+        (ConnectedToHub && hubInts is not null && hubInts.Length >= AioHubSchema.IntCount)
+            ? Volatile.Read(ref hubInts[AioHubSchema.IntTargetedDustDelta])
+            : 0;
+
     internal int TargetedParticleDelta =>
         (ConnectedToHub && hubInts is not null && hubInts.Length >= AioHubSchema.IntCount)
             ? Volatile.Read(ref hubInts[AioHubSchema.IntTargetedParticleDelta])
@@ -505,12 +689,18 @@ internal sealed class AioHubClient : IDisposable
             ? Volatile.Read(ref hubInts[AioHubSchema.IntTargetedAfterimageDelta])
             : 0;
 
+    internal int LauncherFpsCap =>
+        (ConnectedToHub && hubInts is not null && hubInts.Length >= AioHubSchema.IntCount)
+            ? Volatile.Read(ref hubInts[AioHubSchema.IntLauncherFpsCap])
+            : 60;
+
     internal void Attach(
         string modKey,
         string bootTag,
         int fallbackTargetFps,
         Action<int, bool, ulong> onWorldTick,
-        Action<uint>? onPreDraw = null)
+        Action<uint>? onPreDraw = null,
+        int launcherFpsCap = 60)
     {
         moduleName = modKey;
         worldCallback = onWorldTick;
@@ -553,7 +743,7 @@ internal sealed class AioHubClient : IDisposable
 
         // Standalone fallback (AIO CORE disabled): attach local OnPreDraw + DoUpdateInWorld
         ConnectedToHub = false;
-        fallbackGovernor = new AioThermalGovernor(fallbackTargetFps);
+        fallbackGovernor = new AioThermalGovernor(fallbackTargetFps, launcherFpsCap);
         standaloneInstance = this;
 
         try

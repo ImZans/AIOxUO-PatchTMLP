@@ -23,6 +23,7 @@ public sealed class AioCalamityPatch : IPocketPatch
     private readonly CalamityEngineOptimizer engine = new();
     private readonly CalamityAfterimageAndSkyOptimizer afterimageSky = new();
     private readonly CalamityClientConfigSync clientCfgSync = new();
+    private readonly InfernumOptimizer infernumOpt = new();
 
     private CalamityModuleConfig cfg = new();
     private bool installed;
@@ -44,7 +45,7 @@ public sealed class AioCalamityPatch : IPocketPatch
         companion.Detect(cfg.CompanionMode);
         companion.UpdateViewportBounds(cfg.IsUltra, cfg.DustCullMargin);
 
-        // Claim ownership of Calamity base hooks so AIO LE yields overlapping hooks if stacked!
+        // Claim ownership of Calamity base hooks so AIO LEC yields overlapping hooks if stacked!
         AioHubSchema.SetCrossFlag(AioHubSchema.FlagCalamityBaseActive, true);
         publishedBaseFlag = true;
 
@@ -55,27 +56,28 @@ public sealed class AioCalamityPatch : IPocketPatch
             engine.Bind(calAsm, cfg, companion);
             afterimageSky.Bind(calAsm, cfg, companion);
             clientCfgSync.Bind(calAsm, cfg, companion, patchHealth);
+            infernumOpt.Bind(cfg, companion, patchHealth);
         }
         else
         {
-            patchHealth.RecordYielded("CalSharedHooks", "AIO_LE");
+            patchHealth.RecordYielded("CalSharedHooks", "AIO_LEC");
         }
 
         RecordHealth();
 
         SyncAll(AioThermalGovernor.StateCool, bossActive: false);
 
-        int totalHooks = core.HookCount + engine.HookCount + afterimageSky.HookCount;
+        int totalHooks = core.HookCount + engine.HookCount + afterimageSky.HookCount + infernumOpt.HookCount;
         string bootTag = $"h={totalHooks},p={cfg.Preset}";
 
-        hubClient.Attach("calamity", bootTag, cfg.TargetFps, OnWorldTick, OnPreDraw);
+        hubClient.Attach("calamity", bootTag, cfg.TargetFps, OnWorldTick, OnPreDraw, companion.LauncherFrameRateCap);
         installed = true;
 
         Console.WriteLine(
-            $"[AIO:calamity] AIO 1 v2.0.0 ready (hub={hubClient.ConnectedToHub}, preset={cfg.Preset}" +
-            $"{(cfg.InheritedPreset ? "[core]" : "")}, hooks={totalHooks}, leStacked={AioHubSchema.IsLowEndCalamityActive}) | " +
+            $"[AIO:calamity] AIO 1 v3.1.0 ready (hub={hubClient.ConnectedToHub}, preset={cfg.Preset}" +
+            $"{(cfg.InheritedPreset ? "[core]" : "")}, hooks={totalHooks}, lecStacked={AioHubSchema.IsLowEndCalamityActive}) | " +
             $"core=[part={cfg.MaxCalamityParticles}(preGate={core.HasParticleSpawnGate}), mb={core.MetaballListCount}(cap={cfg.MetaballCap},half={core.HasMetaballHalfRateHook}), worm={core.HasWormSmokeHook}] | " +
-            $"{engine.BuildBootSummary()} | {afterimageSky.BuildBootSummary()} | {clientCfgSync.BuildBootSummary()}");
+            $"{engine.BuildBootSummary()} | {afterimageSky.BuildBootSummary()} | {clientCfgSync.BuildBootSummary()} | {infernumOpt.BuildBootSummary()}");
         Console.WriteLine($"[AIO:calamity] {patchHealth.BuildSummary()}");
     }
 
@@ -130,6 +132,7 @@ public sealed class AioCalamityPatch : IPocketPatch
 
         engine.SyncState(state, bossActive);
         afterimageSky.SyncState(state, bossActive, aiDelta, leStacked);
+        infernumOpt.SyncState(state, bossActive, leStacked);
     }
 
     private void OnWorldTick(int state, bool bossActive, ulong tick)
@@ -156,6 +159,7 @@ public sealed class AioCalamityPatch : IPocketPatch
                 cfg.EffectiveParticleBudget(state, pDelta, leStacked),
                 afterimageSky.IsEffectivelyOff,
                 leStacked);
+            infernumOpt.SyncConfigTick();
         }
 
         ulong interval = state >= AioThermalGovernor.StateWarm ? 2UL : 3UL;
@@ -173,11 +177,13 @@ public sealed class AioCalamityPatch : IPocketPatch
         {
             lastLogTick = tick;
             string prof = core.ConsumeProfileSummary();
+            string infTag = infernumOpt.BuildTelemetrySummary();
             Console.WriteLine(
                 $"[AIO:calamity] state={state} boss={bossActive} | {prof} | " +
                 $"partSkip={core.TotalParticlesBlocked}/{core.TotalTrimmed}, mbHalf={core.MetaballHalfSkips}, " +
                 $"dogO1={engine.DogZeroLinqCalls}, lavaCache={engine.LavaRtSkips}, sunkenRt={engine.SunkenRtSkips}, " +
-                $"seaPrism={engine.SeaPrismSkips}, afterImg={afterimageSky.AfterimagesThinned}");
+                $"seaPrism={engine.SeaPrismSkips}, afterImg={afterimageSky.AfterimagesThinned}" +
+                (string.IsNullOrEmpty(infTag) ? string.Empty : $" | {infTag}"));
         }
     }
 
@@ -190,6 +196,7 @@ public sealed class AioCalamityPatch : IPocketPatch
             AioHubSchema.SetCrossFlag(AioHubSchema.FlagCalamityBaseActive, false);
         }
         hubClient.Dispose();
+        infernumOpt.Reset();
         clientCfgSync.Reset();
         afterimageSky.Reset();
         engine.Reset();

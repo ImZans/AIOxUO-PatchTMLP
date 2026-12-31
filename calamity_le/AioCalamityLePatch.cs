@@ -128,6 +128,19 @@ public sealed class AioCalamityLePatch : IPocketPatch
     private bool seaPrismHasWall;
     private int seaPrismSkips;
 
+    // Lean Infernum strip (active only in standalone-LEC when InfernumMode is loaded)
+    private object? leanInfCfgObj;
+    private MemberInfo? leanInfReducedMem;
+    private MemberInfo? leanInfFlashMem;
+    private bool leanInfHasOrigReduced;
+    private bool leanInfOrigReduced;
+    private bool leanInfHasOrigFlash;
+    private bool leanInfOrigFlash;
+    private bool leanInfCfgApplied;
+    private int leanInfScalNpcType = -1;
+    private int leanInfFxBlocked;
+    private int leanInfFluidSkips;
+
     public void Install(PatchContext context)
     {
         Assembly? calAsm = context.TargetMod ?? AioCompanion.TryFindModAssembly("CalamityMod");
@@ -169,21 +182,21 @@ public sealed class AioCalamityLePatch : IPocketPatch
         }
         else
         {
-            // Recommended standalone LE path (AIO CORE + AIO LE): self-contained lean Calamity hooks!
+            // Recommended standalone LE path (AIO CORE + AIO LEC): self-contained lean Calamity + Infernum hooks!
             AioHubSchema.SetCrossFlag(AioHubSchema.FlagCalamityLeOwnsSharedHooks, true);
             ownsSharedCalamityHooks = true;
             InstallLeanSelfContainedCalamityHooks(calAsm);
         }
 
         int totalHooks = leanHooks.Count + visualStripper.HookCount;
-        string modeTag = yieldedToUO ? "uo-ramOnly" : (stackedWithAio1 ? "stacked-AIO1" : "standalone-LE");
+        string modeTag = yieldedToUO ? "uo-ramOnly" : (stackedWithAio1 ? "stacked-AIO1" : "standalone-LEC");
         string bootTag = $"h={totalHooks},{cfg.LeProfile},{modeTag}";
 
-        hubClient.Attach("calamity_le", bootTag, cfg.TargetFps, OnWorldTick, OnPreDraw);
+        hubClient.Attach("calamity_le", bootTag, cfg.TargetFps, OnWorldTick, OnPreDraw, companion.LauncherFrameRateCap);
         installed = true;
 
         Console.WriteLine(
-            $"[AIO:calamity_le] AIO LE v2.0.0 ready (hub={hubClient.ConnectedToHub}, profile={cfg.LeProfile}, mode={modeTag}, hooks={totalHooks}) | " +
+            $"[AIO:calamity_le] AIO LEC v3.1.0 ready (hub={hubClient.ConnectedToHub}, profile={cfg.LeProfile}, mode={modeTag}, hooks={totalHooks}) | " +
             $"{ramGuard.BuildBootSummary()} | {visualStripper.BuildBootSummary()} | " +
             $"caps=[part={cfg.MaxCalamityParticles}, mb={cfg.MaxMetaballs}, afterImgOff={cfg.ForceAfterimagesOff}]");
         Console.WriteLine($"[AIO:calamity_le] {patchHealth.BuildSummary()}");
@@ -195,6 +208,8 @@ public sealed class AioCalamityLePatch : IPocketPatch
             return;
         companion.UpdateViewportBounds(ultraPreset: true, cfg.CullMarginPx);
         ramGuard.OnPreDrawMenuCheck();
+        if (Main.gameMenu && leanInfCfgApplied)
+            RestoreLeanInfernumConfig();
     }
 
     private void OnWorldTick(int state, bool bossActive, ulong tick)
@@ -209,6 +224,9 @@ public sealed class AioCalamityLePatch : IPocketPatch
         if ((tick % 12UL) == 0UL)
             visualStripper.SyncState(state, bossActive);
 
+        if (ownsSharedCalamityHooks && leanInfCfgObj is not null && (tick % 30UL) == 13UL)
+            ApplyLeanInfernumConfig();
+
         ramGuard.Tick(bossActive, tick);
 
         if (ownsSharedCalamityHooks && (tick % 3UL) == 0UL)
@@ -222,6 +240,7 @@ public sealed class AioCalamityLePatch : IPocketPatch
                 $"(trims={ramGuard.SoftPressureTrims}, bgGC={ramGuard.NonBlockingGcRuns}, menuLOH={ramGuard.MenuLohCompactions}) | " +
                 $"prtBlk={particlesBlocked}/{particlesTrimmed} mbBlk={scalBlocked} afterImgOff={afterimagesOffCount} " +
                 $"dogO1={dogZeroLinqCalls} seaPrism={seaPrismSkips} wormSmk={wormSmokeSkips} " +
+                $"infFx={leanInfFxBlocked}/{leanInfFluidSkips} " +
                 $"skySkip={visualStripper.SkiesSkipped} hazeSkip={visualStripper.HazeDrawsSkipped} goreBlk={visualStripper.GoresBlocked}");
         }
     }
@@ -239,10 +258,11 @@ public sealed class AioCalamityLePatch : IPocketPatch
         int dogHooks = InstallLeanDoGZeroLinq(calAsm) ? 1 : 0;
         int smokeHooks = InstallLeanWormSmokeSkip(calAsm);
         int prismHooks = InstallLeanSeaPrismIdleSkip(calAsm);
+        int infHooks = InstallLeanInfernumStrip();
 
-        int sum = prtHooks + mbHooks + aiHooks + dogHooks + smokeHooks + prismHooks;
+        int sum = prtHooks + mbHooks + aiHooks + dogHooks + smokeHooks + prismHooks + infHooks;
         if (sum > 0)
-            patchHealth.RecordActive("LeLeanCalHooks", sum, $"p={prtHooks},mb={mbHooks},ai={aiHooks},dog={dogHooks},smk={smokeHooks},sp={prismHooks}");
+            patchHealth.RecordActive("LeLeanCalHooks", sum, $"p={prtHooks},mb={mbHooks},ai={aiHooks},dog={dogHooks},smk={smokeHooks},sp={prismHooks},inf={infHooks}");
         else
             patchHealth.RecordAutoDisabled("LeLeanCalHooks", "no_targets");
     }
@@ -1050,11 +1070,217 @@ public sealed class AioCalamityLePatch : IPocketPatch
         return null;
     }
 
+    // ==================== LEAN INFERNUM STRIP (STANDALONE-LEC ONLY) ====================
+
+    private int InstallLeanInfernumStrip()
+    {
+        Assembly? infAsm = AioCompanion.TryFindModAssembly("InfernumMode");
+        if (infAsm is null)
+            return 0;
+
+        int hooked = 0;
+
+        // 1. InfernumConfig lock (ReducedGraphicsConfig=true, FlashbangOverlays=false)
+        try
+        {
+            Type? cfgType = infAsm.GetType("InfernumMode.Core.InfernumConfig", throwOnError: false);
+            if (cfgType is not null)
+            {
+                leanInfCfgObj = cfgType.GetProperty("Instance", StaticAny)?.GetValue(null)
+                    ?? cfgType.GetField("Instance", StaticAny)?.GetValue(null);
+                if (leanInfCfgObj is not null)
+                {
+                    leanInfReducedMem = (MemberInfo?)cfgType.GetProperty("ReducedGraphicsConfig", InstanceAny)
+                        ?? cfgType.GetField("ReducedGraphicsConfig", InstanceAny);
+                    leanInfFlashMem = (MemberInfo?)cfgType.GetProperty("FlashbangOverlays", InstanceAny)
+                        ?? cfgType.GetField("FlashbangOverlays", InstanceAny);
+
+                    if (TryReadBoolMember(leanInfReducedMem, leanInfCfgObj, out bool rg))
+                    {
+                        leanInfOrigReduced = rg;
+                        leanInfHasOrigReduced = true;
+                    }
+                    if (TryReadBoolMember(leanInfFlashMem, leanInfCfgObj, out bool fb))
+                    {
+                        leanInfOrigFlash = fb;
+                        leanInfHasOrigFlash = true;
+                    }
+                    ApplyLeanInfernumConfig();
+                }
+            }
+        }
+        catch { }
+
+        // 2. ScreenEffectSystem full-screen blur/flash skips (3 hooks)
+        try
+        {
+            Type? fxType = infAsm.GetType("InfernumMode.Common.Graphics.ScreenEffects.ScreenEffectSystem", throwOnError: false)
+                ?? infAsm.GetType("InfernumMode.Core.GlobalInstances.Systems.ScreenEffectSystem", throwOnError: false);
+            if (fxType is not null)
+            {
+                MethodInfo? blurM = fxType.GetMethod("SetBlurEffect", StaticAny, null, new[] { typeof(Vector2), typeof(float), typeof(int) }, null);
+                if (blurM is not null && blurM.ReturnType == typeof(void))
+                {
+                    leanHooks.Add(RuntimeHookHelper.Create(blurM, (Action<Action<Vector2, float, int>, Vector2, float, int>)OnLeanInfernumBlurOrFlash));
+                    hooked++;
+                }
+
+                MethodInfo? flashM = fxType.GetMethod("SetFlashEffect", StaticAny, null, new[] { typeof(Vector2), typeof(float), typeof(int) }, null);
+                if (flashM is not null && flashM.ReturnType == typeof(void))
+                {
+                    leanHooks.Add(RuntimeHookHelper.Create(flashM, (Action<Action<Vector2, float, int>, Vector2, float, int>)OnLeanInfernumBlurOrFlash));
+                    hooked++;
+                }
+
+                MethodInfo? anyM = fxType.GetMethod("AnyBlurOrFlashActive", StaticAny, null, Type.EmptyTypes, null);
+                if (anyM is not null && anyM.ReturnType == typeof(bool))
+                {
+                    leanHooks.Add(RuntimeHookHelper.Create(anyM, (Func<Func<bool>, bool>)OnLeanInfernumAnyBlurOrFlash));
+                    hooked++;
+                }
+            }
+        }
+        catch { }
+
+        // 3. FluidSimulatorManagementSystem.UpdateFields SCal Phase-4 leak fix (1 hook)
+        try
+        {
+            Mod? calMod = AioCompanion.TryFindMod("CalamityMod");
+            if (calMod is not null && calMod.TryFind<ModNPC>("SupremeCalamitas", out ModNPC? scal) && scal is not null)
+                leanInfScalNpcType = scal.Type;
+
+            Type? fluidType = infAsm.GetType("InfernumMode.Common.Graphics.Fluids.FluidSimulatorManagementSystem", throwOnError: false);
+            MethodInfo? updM = fluidType?.GetMethod("UpdateFields", StaticAny, null, new[] { typeof(GameTime) }, null);
+            if (updM is not null && updM.ReturnType == typeof(void) && leanInfScalNpcType >= 0)
+            {
+                leanHooks.Add(RuntimeHookHelper.Create(updM, (Action<Action<GameTime>, GameTime>)OnLeanInfernumFluidUpdate));
+                hooked++;
+            }
+        }
+        catch { }
+
+        return hooked;
+    }
+
+    private void ApplyLeanInfernumConfig()
+    {
+        if (leanInfCfgObj is null || Main.gameMenu)
+            return;
+
+        if (leanInfReducedMem is not null)
+        {
+            try { WriteBoolMember(leanInfReducedMem, leanInfCfgObj, true); } catch { }
+        }
+        if (leanInfFlashMem is not null)
+        {
+            try { WriteBoolMember(leanInfFlashMem, leanInfCfgObj, false); } catch { }
+        }
+        leanInfCfgApplied = true;
+    }
+
+    private void RestoreLeanInfernumConfig()
+    {
+        if (leanInfCfgObj is not null && leanInfCfgApplied)
+        {
+            if (leanInfHasOrigReduced && leanInfReducedMem is not null)
+            {
+                try { WriteBoolMember(leanInfReducedMem, leanInfCfgObj, leanInfOrigReduced); } catch { }
+            }
+            if (leanInfHasOrigFlash && leanInfFlashMem is not null)
+            {
+                try { WriteBoolMember(leanInfFlashMem, leanInfCfgObj, leanInfOrigFlash); } catch { }
+            }
+        }
+        leanInfCfgApplied = false;
+    }
+
+    private static void OnLeanInfernumBlurOrFlash(Action<Vector2, float, int> orig, Vector2 center, float intensity, int lifetime)
+    {
+        AioCalamityLePatch? opt = instance;
+        if (opt is not null && opt.installed && !Main.gameMenu)
+        {
+            opt.leanInfFxBlocked++;
+            return;
+        }
+        orig(center, intensity, lifetime);
+    }
+
+    private static bool OnLeanInfernumAnyBlurOrFlash(Func<bool> orig)
+    {
+        AioCalamityLePatch? opt = instance;
+        if (opt is not null && opt.installed && !Main.gameMenu)
+        {
+            opt.leanInfFxBlocked++;
+            return false;
+        }
+        return orig();
+    }
+
+    private static void OnLeanInfernumFluidUpdate(Action<GameTime> orig, GameTime gt)
+    {
+        AioCalamityLePatch? opt = instance;
+        if (opt is not null && opt.installed && opt.leanInfScalNpcType >= 0)
+        {
+            if (Main.gameMenu)
+            {
+                opt.leanInfFluidSkips++;
+                return;
+            }
+
+            bool scalPhase4 = false;
+            NPC[]? npcs = Main.npc;
+            if (npcs is not null)
+            {
+                int lim = Math.Min(Main.maxNPCs, npcs.Length);
+                int target = opt.leanInfScalNpcType;
+                for (int i = 0; i < lim; i++)
+                {
+                    NPC? n = npcs[i];
+                    if (n is not null && n.active && n.type == target)
+                    {
+                        scalPhase4 = n.lifeMax <= 0 || n.life < n.lifeMax * 0.31f;
+                        break;
+                    }
+                }
+            }
+
+            if (!scalPhase4)
+            {
+                opt.leanInfFluidSkips++;
+                return;
+            }
+        }
+        orig(gt);
+    }
+
+    private static bool TryReadBoolMember(MemberInfo? m, object? target, out bool val)
+    {
+        val = false;
+        if (m is null || target is null) return false;
+        try
+        {
+            object? raw = m is PropertyInfo p && p.CanRead ? p.GetValue(target) : (m is FieldInfo f ? f.GetValue(target) : null);
+            if (raw is bool b) { val = b; return true; }
+        }
+        catch { }
+        return false;
+    }
+
+    private static void WriteBoolMember(MemberInfo m, object target, bool val)
+    {
+        if (m is PropertyInfo p && p.CanWrite && p.PropertyType == typeof(bool))
+            p.SetValue(target, val);
+        else if (m is FieldInfo f && !f.IsInitOnly && f.FieldType == typeof(bool))
+            f.SetValue(target, val);
+    }
+
     public void Dispose()
     {
         installed = false;
         if (ReferenceEquals(instance, this))
             instance = null;
+
+        RestoreLeanInfernumConfig();
 
         if (ownsSharedCalamityHooks)
         {
@@ -1066,7 +1292,8 @@ public sealed class AioCalamityLePatch : IPocketPatch
         {
             publishedLeFlags = false;
             AioHubSchema.SetCrossFlag(AioHubSchema.FlagLowEndCalamityActive, false);
-            AioHubSchema.SetCrossFlag(AioHubSchema.FlagDisablePreload, false);
+            if (!AioHubSchema.IsLowEndFargoActive && !AioHubSchema.IsLowEndWotgActive)
+                AioHubSchema.SetCrossFlag(AioHubSchema.FlagDisablePreload, false);
         }
 
         hubClient.Dispose();
@@ -1103,6 +1330,14 @@ public sealed class AioCalamityLePatch : IPocketPatch
         seaPrismWallType = -1;
         unsafeSeaPrismWallType = -1;
         seaPrismCacheTick = 0;
+        leanInfCfgObj = null;
+        leanInfReducedMem = null;
+        leanInfFlashMem = null;
+        leanInfHasOrigReduced = false;
+        leanInfHasOrigFlash = false;
+        leanInfScalNpcType = -1;
+        leanInfFxBlocked = 0;
+        leanInfFluidSkips = 0;
         lastLogTick = 0;
     }
 }
